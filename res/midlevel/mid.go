@@ -1,6 +1,6 @@
 package midlevel
 
-import "skrp/res/front"
+import "weesk/res/front"
 
 // MidLevel — тонкая обёртка над Optimizer'ом.
 //

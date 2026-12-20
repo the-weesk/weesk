@@ -461,7 +461,7 @@ func findMatchingBrace(code string, start int) (int, bool) {
 }
 
 // isCHeapType — возвращает ли C-функция значение, которым надо владеть.
-// Голые указатели на sk-контейнеры и не-const char* тоже считаются heap.
+// Голые указатели на wsk-контейнеры и не-const char* тоже считаются heap.
 func isCHeapType(cType string) bool {
 	var base []string
 	stars, isConst := 0, false
@@ -486,9 +486,9 @@ func isCHeapType(cType string) bool {
 		return false
 	}
 	switch base[0] {
-	case "sk_any", "sk_string", "sk_arr", "sk_dict_ref":
+	case "wsk_any", "wsk_string", "wsk_arr", "wsk_dict_ref", "wsk_Object":
 		return stars == 0
-	case "sk_array", "sk_dict":
+	case "wsk_array", "wsk_dict", "WskObject":
 		return stars == 1
 	case "char":
 		return stars == 1 && !isConst

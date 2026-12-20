@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"skrp/res/debug"
-	"skrp/res/stdlib"
-	"skrp/res/utils"
 	"strings"
 	"sync"
+	"weesk/res/debug"
+	"weesk/res/stdlib"
+	"weesk/res/utils"
 )
 
 type LoadedModule struct {

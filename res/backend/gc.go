@@ -4,8 +4,8 @@ import (
 	"sort"
 	"strings"
 
-	"skrp/res/front"
-	"skrp/res/utils"
+	"weesk/res/front"
+	"weesk/res/utils"
 )
 
 // ============================================================================
@@ -35,6 +35,24 @@ func (gc *GCAnalyzer) Analyze(ir *IRProgram) *IRProgram {
 
 func (gc *GCAnalyzer) analyzeFunction(fn *IRFunction) {
 	variables := gc.collectVariables(fn)
+	// &-параметры и this — заимствования, а не владельцы: освобождать их нельзя,
+	// память принадлежит вызывающему (или прототипу объекта).
+	if len(fn.RefVars) > 0 || fn.ReceiverParam != "" {
+		borrowed := make(map[string]bool, len(fn.RefVars)+1)
+		for name := range fn.RefVars {
+			borrowed[name] = true
+		}
+		if fn.ReceiverParam != "" {
+			borrowed[fn.ReceiverParam] = true
+		}
+		kept := make([]string, 0, len(variables))
+		for _, v := range variables {
+			if !borrowed[v] {
+				kept = append(kept, v)
+			}
+		}
+		variables = kept
+	}
 	if len(variables) == 0 {
 		return
 	}
@@ -98,6 +116,10 @@ func (gc *GCAnalyzer) collectBorrows(fn *IRFunction) map[string]string {
 		}
 		switch ins.Op {
 		case OpDictGet:
+			borrows[ins.Result] = ins.Arg1
+		case OpRef:
+			// &x — заимствование: результат указывает на x и не владеет им,
+			// но продлевает жизнь x до своего последнего использования.
 			borrows[ins.Result] = ins.Arg1
 		case OpArrayGet:
 			// string_utf8 — sk_string_char_at выделяет новую строку, это владение.
@@ -233,6 +255,9 @@ func (gc *GCAnalyzer) collectVariables(fn *IRFunction) []string {
 }
 
 func (gc *GCAnalyzer) isHeapType(t string) bool {
+	if t == "Object" {
+		return true
+	}
 	if t == "any" || utils.IsUnionType(t) {
 		return true
 	}
@@ -272,8 +297,18 @@ func (gc *GCAnalyzer) findOwners(fn *IRFunction, variables []string) (map[string
 		switch ins.Op {
 		case OpConstString, OpArrayNew, OpDictNew,
 			OpConcat, OpConcatCC, OpConcatCS, OpConcatSC, OpConcatAll,
-			OpCopy:
+			OpCopy, OpObjectNew:
 			allocated[ins.Result] = true
+		case OpObjectGet:
+			// Чтение поля объекта отдаёт копию: значения копируются.
+			if gc.isHeapType(ins.ReturnType) {
+				allocated[ins.Result] = true
+			}
+		case OpDeref:
+			// *n — снимок значения; для heap-типов это глубокая копия.
+			if gc.isHeapType(ins.ReturnType) {
+				allocated[ins.Result] = true
+			}
 		case OpCall:
 			if gc.callReturnsOwned(ins.Arg1) {
 				allocated[ins.Result] = true
@@ -333,6 +368,9 @@ func (gc *GCAnalyzer) findOwners(fn *IRFunction, variables []string) (map[string
 		if ins.Op == OpFieldSet && ins.Arg3 != "" {
 			moved[ins.Arg3] = true
 		}
+		if ins.Op == OpObjectSet && ins.Arg3 != "" {
+			moved[ins.Arg3] = true
+		}
 		if ins.Op == OpDictSet {
 			if ins.Arg3 != "" {
 				moved[ins.Arg3] = true
@@ -363,6 +401,9 @@ func (gc *GCAnalyzer) findOwners(fn *IRFunction, variables []string) (map[string
 	// Какие параметры callee забирает себе (для async-обёрток).
 	fn.ConsumedParams = make(map[int]bool)
 	for idx, p := range fn.Params {
+		if p.IsRef || p.IsThis {
+			continue
+		}
 		if moved[p.Name] {
 			fn.ConsumedParams[idx] = true
 		}
@@ -401,7 +442,7 @@ func (gc *GCAnalyzer) hasLaterRead(fn *IRFunction, after int, v string) bool {
 	for j := after + 1; j < len(fn.Instructions); j++ {
 		ins := &fn.Instructions[j]
 		switch ins.Op {
-		case OpFreeString, OpFreeArray, OpFreeDict, OpFreeAny:
+		case OpFreeString, OpFreeArray, OpFreeDict, OpFreeAny, OpFreeObject:
 			continue
 		}
 		if gc.containsToken(ins.Arg1, v) || gc.containsToken(ins.Arg2, v) || gc.containsToken(ins.Arg3, v) {
@@ -896,6 +937,8 @@ func (gc *GCAnalyzer) registerTryOwners(fn *IRFunction, owners map[string]bool) 
 			return "1"
 		case t == "dict":
 			return "3"
+		case t == "Object":
+			return "4"
 		default:
 			return "0"
 		}
@@ -1034,8 +1077,11 @@ func (gc *GCAnalyzer) emitFree(out []IRInstruction, fn *IRFunction, i int, v str
 	return out
 }
 
-// freeOpFor — какой opcode освобождения использовать для данного Skorpion-типа.
+// freeOpFor — какой opcode освобождения использовать для данного Weesk-типа.
 func (gc *GCAnalyzer) freeOpFor(skType string) Opcode {
+	if skType == "Object" {
+		return OpFreeObject
+	}
 	if skType == "any" || utils.IsUnionType(skType) {
 		return OpFreeAny
 	}
@@ -1061,7 +1107,7 @@ func (gc *GCAnalyzer) hasFreeAfter(fn *IRFunction, idx int, varName string) bool
 	for j := idx + 1; j < len(fn.Instructions); j++ {
 		if fn.Instructions[j].Arg1 == varName {
 			switch fn.Instructions[j].Op {
-			case OpFreeString, OpFreeArray, OpFreeDict, OpFreeAny:
+			case OpFreeString, OpFreeArray, OpFreeDict, OpFreeAny, OpFreeObject:
 				return true
 			}
 		}

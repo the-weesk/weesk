@@ -9,7 +9,7 @@ import (
 	"runtime"
 	"strings"
 
-	"skrp/res/debug"
+	"weesk/res/debug"
 )
 
 type Profile struct {

@@ -1,7 +1,7 @@
 package backend
 
 import (
-	"skrp/res/front"
+	"weesk/res/front"
 )
 
 type Backend struct {

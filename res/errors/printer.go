@@ -3,10 +3,10 @@ package errors
 import (
 	"fmt"
 	"os"
-	"skrp/res/cli"
-	"skrp/res/stdlib"
 	"strings"
 	"time"
+	"weesk/res/cli"
+	"weesk/res/stdlib"
 )
 
 // ============================================================================
@@ -92,7 +92,7 @@ func printTip(tip string, width int) {
 // Резолвится вызывающим кодом (PrintErrorReport) через resolveSource.
 // ============================================================================
 
-func printDiag(d SkorpionError, sourceLines []string, isWarn bool) {
+func printDiag(d WeeskError, sourceLines []string, isWarn bool) {
 	codeInfo := d.GetCodeInfo()
 
 	colorFn := cli.Colors.Red
@@ -186,11 +186,11 @@ func printDiag(d SkorpionError, sourceLines []string, isWarn bool) {
 	printTip(tipToPrint, width)
 }
 
-func PrintError(err SkorpionError, sourceLines []string) {
+func PrintError(err WeeskError, sourceLines []string) {
 	printDiag(err, sourceLines, false)
 }
 
-func PrintWarning(warn SkorpionError, sourceLines []string) {
+func PrintWarning(warn WeeskError, sourceLines []string) {
 	printDiag(warn, sourceLines, true)
 }
 
@@ -211,7 +211,7 @@ func PrintWarning(warn SkorpionError, sourceLines []string) {
 func PrintErrorReport(report ErrorReport) {
 	// Дедупликация warnings.
 	if len(report.Warnings) > 0 {
-		uniqueWarnings := []SkorpionError{}
+		uniqueWarnings := []WeeskError{}
 		seen := make(map[string]bool)
 		for _, w := range report.Warnings {
 			key := fmt.Sprintf("%s:%s:%d:%d", w.File, w.Code, w.Line, w.Column)
@@ -242,7 +242,7 @@ func PrintErrorReport(report ErrorReport) {
 	}
 
 	// Дедупликация errors.
-	uniqueErrors := []SkorpionError{}
+	uniqueErrors := []WeeskError{}
 	seen := make(map[string]bool)
 	for _, err := range report.Errors {
 		key := fmt.Sprintf("%s:%s:%d:%d", err.File, err.Code, err.Line, err.Column)

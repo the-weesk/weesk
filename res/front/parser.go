@@ -2,19 +2,20 @@ package front
 
 import (
 	"fmt"
-	"skrp/res/debug"
-	"skrp/res/errors"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+	"weesk/res/debug"
+	"weesk/res/errors"
 )
 
 type Parser struct {
-	lexer     *Lexer
-	current   Token
-	peek      Token
-	hasErrors bool
-	FileName  string
+	lexer       *Lexer
+	current     Token
+	peek        Token
+	hasErrors   bool
+	FileName    string
+	objectNames map[string]bool
 }
 
 func (p *Parser) advance() {
@@ -92,7 +93,7 @@ func expectErrorInfo(tt TokenType) (string, string) {
 
 func (p *Parser) isType(token Token) bool {
 	switch token.Literal {
-	case "void", "int", "uwee", "wee", "long", "string", "float", "double", "bool", "char", "arr", "dict", "any", "T":
+	case "void", "int", "uwee", "wee", "long", "string", "float", "double", "bool", "char", "arr", "dict", "any", "T", "Object":
 		return true
 	}
 	return false
@@ -105,11 +106,14 @@ func (p *Parser) Parse() *Program {
 		return &Program{Imports: []*Import{}, Functions: []*Function{}}
 	}
 
+	p.objectNames = make(map[string]bool)
 	prog := &Program{
 		Position:   p.pos(),
 		Imports:    []*Import{},
 		Functions:  []*Function{},
 		GlobalVars: []*VarDecl{},
+		Objects:    []*ObjectDecl{},
+		Classes:    []*ClassDecl{},
 	}
 
 	for p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "use" {
@@ -169,7 +173,33 @@ func (p *Parser) Parse() *Program {
 			}
 			continue
 		}
-
+		// object Name include {...}
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "object" {
+			pos := p.pos()
+			p.advance() // object
+			od := p.parseObjectDecl(pos)
+			if od != nil {
+				prog.Objects = append(prog.Objects, od)
+				p.objectNames[od.Name] = true
+			}
+			if errors.HasFatal() {
+				return prog
+			}
+			continue
+		}
+		// class Name {...}
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "class" {
+			pos := p.pos()
+			p.advance() // class
+			cd := p.parseClassDecl(pos)
+			if cd != nil {
+				prog.Classes = append(prog.Classes, cd)
+			}
+			if errors.HasFatal() {
+				return prog
+			}
+			continue
+		}
 		break
 	}
 
@@ -178,11 +208,29 @@ func (p *Parser) Parse() *Program {
 		if p.hasErrors || errors.HasFatal() {
 			break
 		}
-
 		if p.peek.Type == TOKEN_INCLUDE_C {
 			inc := p.parseIncludeC()
 			if inc != nil {
 				prog.GlobalIncludeC = append(prog.GlobalIncludeC, inc.Code)
+			}
+			continue
+		}
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "object" {
+			pos := p.pos()
+			p.advance() // object
+			od := p.parseObjectDecl(pos)
+			if od != nil {
+				prog.Objects = append(prog.Objects, od)
+				p.objectNames[od.Name] = true
+			}
+			continue
+		}
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "class" {
+			pos := p.pos()
+			p.advance() // class
+			cd := p.parseClassDecl(pos)
+			if cd != nil {
+				prog.Classes = append(prog.Classes, cd)
 			}
 			continue
 		}
@@ -549,7 +597,11 @@ func (p *Parser) parseFunction() *Function {
 					paramPos.Line, paramPos.Column, p.FileName)
 				return nil
 			}
-
+			isRef := false
+			if p.peek.Type == TOKEN_AMPERSAND {
+				isRef = true
+				p.advance()
+			}
 			if p.peek.Type != TOKEN_IDENT {
 				p.hasErrors = true
 				errors.NewFatalError("0503",
@@ -559,7 +611,6 @@ func (p *Parser) parseFunction() *Function {
 			}
 			paramName := p.peek.Literal
 			p.advance()
-
 			var defaultValue Node
 			if p.peek.Type == TOKEN_EQUALS {
 				p.advance()
@@ -568,12 +619,12 @@ func (p *Parser) parseFunction() *Function {
 					return nil
 				}
 			}
-
 			params = append(params, &Param{
 				Position:     paramPos,
 				Name:         paramName,
 				Type:         paramType,
 				DefaultValue: defaultValue,
+				IsRef:        isRef,
 			})
 
 			if p.peek.Type == TOKEN_COMMA {
@@ -759,8 +810,24 @@ func (p *Parser) parseStatement() Node {
 				pos.Line, pos.Column, p.FileName)
 			return nil
 
-		case "int", "string", "float", "double", "bool", "char", "arr", "dict", "any", "T":
+		case "int", "string", "float", "double", "bool", "char", "arr", "dict", "any", "T", "Object":
 			return p.parseVarDecl()
+		case "this", "self":
+			return p.parseAssignmentOrCall()
+		case "object", "class":
+			pos := p.pos()
+			p.hasErrors = true
+			errors.NewFatalError("0724",
+				fmt.Sprintf("'%s' declaration is only allowed at module level", p.peek.Literal),
+				pos.Line, pos.Column, p.FileName)
+			return nil
+		case "err":
+			pos := p.pos()
+			p.hasErrors = true
+			errors.NewFatalError("0724",
+				"'err' is only allowed inside an object include block",
+				pos.Line, pos.Column, p.FileName)
+			return nil
 		}
 		p.hasErrors = true
 		errors.NewFatalError("0597",
@@ -1678,8 +1745,20 @@ func (p *Parser) parseAssignmentOrCall() Node {
 		}
 		fieldName := p.peek.Literal
 		p.advance()
-
 		if p.peek.Type == TOKEN_LPAREN {
+			if name == "this" || name == "self" {
+				args := p.parseArgList()
+				if args == nil {
+					return nil
+				}
+				return &CallExpr{
+					Position:     pos,
+					Name:         fieldName,
+					Args:         args,
+					Receiver:     name,
+					ReceiverNode: &Ident{Position: pos, Name: name},
+				}
+			}
 			return p.parseCall(name+"."+fieldName, pos)
 		}
 
@@ -1966,6 +2045,24 @@ func (p *Parser) parseUnary() Node {
 
 	pos := p.pos()
 
+	// --- & (ссылка) ---
+	if p.peek.Type == TOKEN_AMPERSAND {
+		p.advance()
+		expr := p.parseUnary()
+		if expr == nil {
+			return nil
+		}
+		return &UnaryExpr{Position: pos, Op: "&", Expr: expr}
+	}
+	// --- * (разыменование) ---
+	if p.peek.Type == TOKEN_STAR {
+		p.advance()
+		expr := p.parseUnary()
+		if expr == nil {
+			return nil
+		}
+		return &UnaryExpr{Position: pos, Op: "*", Expr: expr}
+	}
 	// --- NOT (побитовое) ---
 	if p.peek.Type == TOKEN_BIT_NOT {
 		p.advance()
@@ -2342,6 +2439,9 @@ func (p *Parser) parsePrimary() Node {
 		}
 
 		if p.peek.Type == TOKEN_LBRACE {
+			if p.objectNames[name] {
+				return p.parseObjectInstance(name, pos)
+			}
 			return p.parseErrorInstance(name, pos)
 		}
 
@@ -2353,7 +2453,11 @@ func (p *Parser) parsePrimary() Node {
 
 	case TOKEN_KEYWORD:
 		pos := p.pos()
-
+		if p.peek.Literal == "this" || p.peek.Literal == "self" {
+			name := p.peek.Literal
+			p.advance()
+			return &Ident{Position: pos, Name: name}
+		}
 		if p.peek.Literal == "new" {
 			p.hasErrors = true
 			errors.NewFatalError("0599",
@@ -2502,7 +2606,7 @@ func (p *Parser) parseArrayType() string {
 	var innerType string
 	if p.peek.Type == TOKEN_KEYWORD {
 		switch p.peek.Literal {
-		case "int", "string", "float", "double", "bool", "char", "any":
+		case "int", "string", "float", "double", "bool", "char", "any", "Object":
 			innerType = p.peek.Literal
 			p.advance()
 		case "void":
@@ -2997,11 +3101,295 @@ func (p *Parser) parsePostfix(expr Node) Node {
 			}
 			continue
 		}
-
 		p.hasErrors = true
 		errors.NewFatalError("0520",
 			fmt.Sprintf("Expected field or method name after '.', got '%s'", p.peek.Literal),
 			p.peek.Line, p.peek.Column, p.FileName)
 		return nil
+	}
+}
+
+// ============================================================================
+// True-OOP: object / class / object instance
+// ============================================================================
+
+// parseObjectDecl разбирает object [*]Name include { ... } (после `object`).
+func (p *Parser) parseObjectDecl(pos Position) *ObjectDecl {
+	if p.hasErrors || errors.HasFatal() {
+		return nil
+	}
+	isExport := true
+	if p.peek.Type == TOKEN_STAR {
+		isExport = false
+		p.advance()
+	}
+	if p.peek.Type != TOKEN_IDENT {
+		p.hasErrors = true
+		errors.NewFatalError("0710",
+			fmt.Sprintf("Expected object name, got '%s'", p.peek.Literal),
+			p.peek.Line, p.peek.Column, p.FileName)
+		return nil
+	}
+	name := p.peek.Literal
+	namePos := p.pos()
+	p.advance()
+	if p.peek.Type != TOKEN_KEYWORD || p.peek.Literal != "include" {
+		p.hasErrors = true
+		errors.NewFatalError("0711",
+			fmt.Sprintf("Expected 'include' after object name, got '%s'", p.peek.Literal),
+			p.peek.Line, p.peek.Column, p.FileName)
+		return nil
+	}
+	p.advance() // include
+	if p.peek.Type != TOKEN_LBRACE {
+		p.hasErrors = true
+		errors.NewFatalError("0712",
+			fmt.Sprintf("Expected '{' after 'include', got '%s'", p.peek.Literal),
+			p.peek.Line, p.peek.Column, p.FileName)
+		return nil
+	}
+	p.advance() // {
+	od := &ObjectDecl{
+		Position: pos,
+		NamePos:  namePos,
+		Name:     name,
+		IsExport: isExport,
+		File:     p.FileName,
+		Fields:   []*ObjectField{},
+		Classes:  []string{},
+		Errors:   []string{},
+	}
+	for p.peek.Type != TOKEN_RBRACE && p.peek.Type != TOKEN_EOF {
+		if p.hasErrors || errors.HasFatal() {
+			break
+		}
+		switch {
+		case p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "class":
+			p.advance() // class
+			if p.peek.Type != TOKEN_IDENT {
+				p.hasErrors = true
+				errors.NewFatalError("0714",
+					fmt.Sprintf("Expected class name in include, got '%s'", p.peek.Literal),
+					p.peek.Line, p.peek.Column, p.FileName)
+				return nil
+			}
+			od.Classes = append(od.Classes, p.peek.Literal)
+			p.advance()
+		case p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "err":
+			p.advance() // err
+			if p.peek.Type != TOKEN_IDENT && !(p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "Error") {
+				p.hasErrors = true
+				errors.NewFatalError("0715",
+					fmt.Sprintf("Expected error type after 'err', got '%s'", p.peek.Literal),
+					p.peek.Line, p.peek.Column, p.FileName)
+				return nil
+			}
+			od.Errors = append(od.Errors, p.peek.Literal)
+			p.advance()
+		case p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "const":
+			p.advance() // const
+			if !p.isType(p.peek) {
+				p.hasErrors = true
+				errors.NewFatalError("0716",
+					fmt.Sprintf("Expected type after 'const' in object, got '%s'", p.peek.Literal),
+					p.peek.Line, p.peek.Column, p.FileName)
+				return nil
+			}
+			fieldType := p.parseType()
+			fieldPos := p.pos()
+			if p.peek.Type != TOKEN_IDENT {
+				p.hasErrors = true
+				errors.NewFatalError("0717",
+					fmt.Sprintf("Expected constant name, got '%s'", p.peek.Literal),
+					p.peek.Line, p.peek.Column, p.FileName)
+				return nil
+			}
+			fieldName := p.peek.Literal
+			p.advance()
+			if p.peek.Type != TOKEN_EQUALS {
+				p.hasErrors = true
+				errors.NewFatalError("0718",
+					fmt.Sprintf("Object constant '%s' requires an initializer", fieldName),
+					p.peek.Line, p.peek.Column, p.FileName)
+				return nil
+			}
+			p.advance()
+			val := p.parseExpression()
+			if val == nil {
+				return nil
+			}
+			od.Fields = append(od.Fields, &ObjectField{
+				Position:     fieldPos,
+				Name:         fieldName,
+				Type:         fieldType,
+				DefaultValue: val,
+				IsConst:      true,
+			})
+		case p.isType(p.peek):
+			fieldType := p.parseType()
+			fieldPos := p.pos()
+			if p.peek.Type != TOKEN_IDENT {
+				p.hasErrors = true
+				errors.NewFatalError("0717",
+					fmt.Sprintf("Expected field name, got '%s'", p.peek.Literal),
+					p.peek.Line, p.peek.Column, p.FileName)
+				return nil
+			}
+			fieldName := p.peek.Literal
+			p.advance()
+			var def Node
+			if p.peek.Type == TOKEN_EQUALS {
+				p.advance()
+				def = p.parseExpression()
+				if def == nil {
+					return nil
+				}
+			}
+			od.Fields = append(od.Fields, &ObjectField{
+				Position:     fieldPos,
+				Name:         fieldName,
+				Type:         fieldType,
+				DefaultValue: def,
+			})
+		default:
+			p.hasErrors = true
+			errors.NewFatalError("0713",
+				fmt.Sprintf("Unexpected member in object include: '%s'", p.peek.Literal),
+				p.peek.Line, p.peek.Column, p.FileName)
+			return nil
+		}
+		if p.peek.Type == TOKEN_COMMA || p.peek.Type == TOKEN_SEMICOLON {
+			p.advance()
+		}
+	}
+	if p.peek.Type != TOKEN_RBRACE {
+		p.hasErrors = true
+		errors.NewFatalError("0719",
+			fmt.Sprintf("Expected '}' after object include, got '%s'", p.peek.Literal),
+			p.peek.Line, p.peek.Column, p.FileName)
+		return nil
+	}
+	p.advance()
+	return od
+}
+
+// parseClassDecl разбирает class Name { methods } (после `class`). Всегда приватный.
+func (p *Parser) parseClassDecl(pos Position) *ClassDecl {
+	if p.hasErrors || errors.HasFatal() {
+		return nil
+	}
+	if p.peek.Type != TOKEN_IDENT {
+		p.hasErrors = true
+		errors.NewFatalError("0720",
+			fmt.Sprintf("Expected class name, got '%s'", p.peek.Literal),
+			p.peek.Line, p.peek.Column, p.FileName)
+		return nil
+	}
+	name := p.peek.Literal
+	namePos := p.pos()
+	p.advance()
+	if p.peek.Type != TOKEN_LBRACE {
+		p.hasErrors = true
+		errors.NewFatalError("0721",
+			fmt.Sprintf("Expected '{' after class name, got '%s'", p.peek.Literal),
+			p.peek.Line, p.peek.Column, p.FileName)
+		return nil
+	}
+	p.advance() // {
+	cd := &ClassDecl{
+		Position: pos,
+		NamePos:  namePos,
+		Name:     name,
+		File:     p.FileName,
+		Methods:  []*Function{},
+	}
+	for p.peek.Type != TOKEN_RBRACE && p.peek.Type != TOKEN_EOF {
+		if p.hasErrors || errors.HasFatal() {
+			break
+		}
+		isAsyncStart := p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "async"
+		if !p.isType(p.peek) && !isAsyncStart {
+			p.hasErrors = true
+			errors.NewFatalError("0722",
+				fmt.Sprintf("Expected method declaration in class '%s', got '%s'", name, p.peek.Literal),
+				p.peek.Line, p.peek.Column, p.FileName)
+			return nil
+		}
+		fn := p.parseFunction()
+		if fn == nil {
+			return nil
+		}
+		fn.ClassName = name
+		fn.IsExport = false
+		cd.Methods = append(cd.Methods, fn)
+	}
+	if p.peek.Type != TOKEN_RBRACE {
+		p.hasErrors = true
+		errors.NewFatalError("0723",
+			fmt.Sprintf("Expected '}' after class body, got '%s'", p.peek.Literal),
+			p.peek.Line, p.peek.Column, p.FileName)
+		return nil
+	}
+	p.advance()
+	return cd
+}
+
+// parseObjectInstance разбирает A{field: value, ...} (копия объекта).
+func (p *Parser) parseObjectInstance(name string, pos Position) Node {
+	if p.hasErrors || errors.HasFatal() {
+		return nil
+	}
+	p.advance() // {
+	fields := make(map[string]Node)
+	if p.peek.Type != TOKEN_RBRACE {
+		for {
+			if p.peek.Type != TOKEN_IDENT {
+				p.hasErrors = true
+				errors.NewFatalError("0725",
+					fmt.Sprintf("Expected field name, got '%s'", p.peek.Literal),
+					p.peek.Line, p.peek.Column, p.FileName)
+				return nil
+			}
+			fieldName := p.peek.Literal
+			p.advance()
+			if p.peek.Type != TOKEN_COLON {
+				p.hasErrors = true
+				errors.NewFatalError("0726",
+					fmt.Sprintf("Expected ':' after field name, got '%s'", p.peek.Literal),
+					p.peek.Line, p.peek.Column, p.FileName)
+				return nil
+			}
+			p.advance()
+			value := p.parseExpression()
+			if value == nil {
+				return nil
+			}
+			if _, exists := fields[fieldName]; exists {
+				p.hasErrors = true
+				errors.NewFatalError("0727",
+					fmt.Sprintf("Duplicate field '%s' in object instance", fieldName),
+					p.peek.Line, p.peek.Column, p.FileName)
+				return nil
+			}
+			fields[fieldName] = value
+			if p.peek.Type == TOKEN_COMMA {
+				p.advance()
+				continue
+			}
+			break
+		}
+	}
+	if p.peek.Type != TOKEN_RBRACE {
+		p.hasErrors = true
+		errors.NewFatalError("0728",
+			fmt.Sprintf("Expected '}' after object fields, got '%s'", p.peek.Literal),
+			p.peek.Line, p.peek.Column, p.FileName)
+		return nil
+	}
+	p.advance()
+	return &ObjectInstance{
+		Position:   pos,
+		ObjectName: name,
+		Fields:     fields,
 	}
 }

@@ -2,12 +2,12 @@ package midlevel
 
 import (
 	"fmt"
-	"skrp/res/debug"
-	"skrp/res/errors"
-	"skrp/res/front"
-	"skrp/res/utils"
 	"strconv"
 	"strings"
+	"weesk/res/debug"
+	"weesk/res/errors"
+	"weesk/res/front"
+	"weesk/res/utils"
 )
 
 type SemanticAnalyzer struct {
@@ -16,12 +16,18 @@ type SemanticAnalyzer struct {
 	CurrentFunction *front.Function
 	CurrentFile     string
 	Program         *front.Program
-	Errors          []errors.SkorpionError
+	Errors          []errors.WskError
 	ImportedFuncs   map[string]*front.Function
 	ImportManager   *front.ImportManager
 	ErrorTypes      map[string]*front.ErrorDecl
 	IsLibrary       bool
 	LoopDepth       int
+	ObjectTypes     map[string]*front.ObjectDecl
+	ClassTypes      map[string]*front.ClassDecl
+	ObjectOrigin    map[string]string
+	RefVars         map[string]bool
+	CurrentObject   *front.ObjectDecl
+	CurrentClass    *front.ClassDecl
 }
 
 func NewSemanticAnalyzer(prog *front.Program) *SemanticAnalyzer {
@@ -31,6 +37,10 @@ func NewSemanticAnalyzer(prog *front.Program) *SemanticAnalyzer {
 		ImportedFuncs: make(map[string]*front.Function),
 		ImportManager: nil,
 		ErrorTypes:    make(map[string]*front.ErrorDecl),
+		ObjectTypes:   make(map[string]*front.ObjectDecl),
+		ClassTypes:    make(map[string]*front.ClassDecl),
+		ObjectOrigin:  make(map[string]string),
+		RefVars:       make(map[string]bool),
 	}
 }
 
@@ -131,7 +141,12 @@ func (sa *SemanticAnalyzer) Analyze() bool {
 	for _, decl := range sa.Program.ErrorDecls {
 		sa.registerErrorDecl(decl)
 	}
-
+	for _, cd := range sa.Program.Classes {
+		sa.registerClassDecl(cd)
+	}
+	for _, od := range sa.Program.Objects {
+		sa.registerObjectDecl(od)
+	}
 	sa.registerGlobalVars()
 
 	for _, fn := range sa.Program.Functions {
@@ -147,16 +162,17 @@ func (sa *SemanticAnalyzer) Analyze() bool {
 			continue
 		}
 
+		sa.CurrentObject = nil
+		sa.CurrentClass = nil
 		sa.CurrentFunction = fn
 		sa.CurrentFile = fn.File
 		sa.CurrentScope = NewScope(sa.GlobalScope, false)
 		sa.analyzeFunction(fn)
-
 		if len(sa.Errors) > 0 {
 			return false
 		}
 	}
-
+	sa.analyzeObjects()
 	return len(sa.Errors) == 0
 }
 
@@ -331,7 +347,7 @@ func (sa *SemanticAnalyzer) isImportedFunction(name string) bool {
 }
 
 func (sa *SemanticAnalyzer) initBuiltinTypes() {
-	types := []string{"int", "string", "float", "double", "bool", "char", "arr", "dict", "void", "any"}
+	types := []string{"int", "string", "float", "double", "bool", "char", "arr", "dict", "void", "any", "Object"}
 	for _, t := range types {
 		sa.GlobalScope.Define("type_"+t, SYM_CONST, "type", true)
 	}
@@ -404,6 +420,8 @@ func (sa *SemanticAnalyzer) checkMain() bool {
 
 func (sa *SemanticAnalyzer) analyzeFunction(fn *front.Function) {
 	sa.LoopDepth = 0
+	sa.resetObjectOrigins()
+	sa.RefVars = make(map[string]bool)
 
 	sa.CurrentScope = NewScope(sa.GlobalScope, false)
 	defer func() {
@@ -450,6 +468,9 @@ func (sa *SemanticAnalyzer) analyzeFunction(fn *front.Function) {
 			}
 		}
 		sa.CurrentScope.Define(param.Name, SYM_VARIABLE, param.Type, false)
+		if param.IsRef {
+			sa.RefVars[param.Name] = true
+		}
 	}
 
 	variadicCount := 0
@@ -656,6 +677,8 @@ func (sa *SemanticAnalyzer) analyzeNode(node front.Node) front.Node {
 		return sa.analyzeFieldAccess(n)
 	case *front.ErrorInstance:
 		return sa.analyzeErrorInstance(n)
+	case *front.ObjectInstance:
+		return sa.analyzeObjectInstance(n)
 	case *front.RangeExpr:
 		sa.analyzeNode(n.Start)
 		sa.analyzeNode(n.End)
@@ -670,6 +693,44 @@ func (sa *SemanticAnalyzer) analyzeNode(node front.Node) front.Node {
 }
 
 func (sa *SemanticAnalyzer) analyzeFieldAccess(fa *front.FieldAccess) front.Node {
+	if fa.Object == "self" {
+		sa.addError("1580",
+			"'self.' is only for methods of the current class — use 'this.' for fields",
+			fa.GetLine(), fa.GetColumn(), sa.CurrentFile)
+		return fa
+	}
+	if fa.Object == "this" {
+		if sa.CurrentObject == nil {
+			sa.addError("1584", "'this' is only available inside a class method",
+				fa.GetLine(), fa.GetColumn(), sa.CurrentFile)
+			return fa
+		}
+		sa.checkObjectField(sa.CurrentObject, fa.Field, fa.GetLine(), fa.GetColumn())
+		return fa
+	}
+	if sa.RefVars[fa.Object] {
+		sa.addError("1581",
+			fmt.Sprintf("Cannot access field through reference '%s' — copy it first: 'Object local = *%s'",
+				fa.Object, fa.Object),
+			fa.GetLine(), fa.GetColumn(), sa.CurrentFile)
+		return fa
+	}
+	if od := sa.objectByName(fa.Object); od != nil {
+		sa.checkObjectField(od, fa.Field, fa.GetLine(), fa.GetColumn())
+		return fa
+	}
+	if osym := sa.CurrentScope.Resolve(fa.Object); osym != nil && osym.Type == "Object" {
+		od := sa.objectByName(sa.ObjectOrigin[fa.Object])
+		if od == nil {
+			sa.addError("1585",
+				fmt.Sprintf("Cannot determine which object is inside '%s' — field '%s' cannot be resolved statically",
+					fa.Object, fa.Field),
+				fa.GetLine(), fa.GetColumn(), sa.CurrentFile)
+			return fa
+		}
+		sa.checkObjectField(od, fa.Field, fa.GetLine(), fa.GetColumn())
+		return fa
+	}
 	// Проверяем, что Object — alias импорта
 	for _, imp := range sa.Program.Imports {
 		alias := imp.Alias
@@ -767,6 +828,12 @@ func (sa *SemanticAnalyzer) analyzeUnary(unary *front.UnaryExpr) front.Node {
 		return unary
 	}
 
+	if unary.Op == "&" {
+		return sa.analyzeRef(unary)
+	}
+	if unary.Op == "*" {
+		return sa.analyzeDeref(unary)
+	}
 	if unary.Op == "$" {
 		sa.analyzeNode(unary.Expr)
 		return unary
@@ -931,6 +998,30 @@ func (sa *SemanticAnalyzer) analyzeVarDecl(decl *front.VarDecl) front.Node {
 		return decl
 	}
 
+	// === Object ===
+	if decl.Type == "Object" {
+		if existing := sa.CurrentScope.ResolveLocal(decl.Name); existing != nil {
+			sa.addError("1505", fmt.Sprintf("Variable '%s' already declared in this scope", decl.Name),
+				decl.GetLine(), decl.GetColumn(), sa.CurrentFile)
+			return decl
+		}
+		origin := ""
+		if decl.Expr != nil {
+			exprType := sa.analyzeExpressionAndGetType(decl.Expr)
+			if exprType != "Object" && exprType != "void" && exprType != "" {
+				sa.addError("1507",
+					fmt.Sprintf("Type mismatch: cannot assign '%s' to '%s'", exprType, decl.Type),
+					decl.Expr.GetLine(), decl.Expr.GetColumn(), sa.CurrentFile)
+				return decl
+			}
+			origin = sa.exprOrigin(decl.Expr)
+		}
+		sym := sa.CurrentScope.Define(decl.Name, SYM_VARIABLE, "Object", false)
+		sym.IsConst = decl.IsConst
+		sa.ObjectOrigin[decl.Name] = origin
+		decl.CurrentObject = origin
+		return decl
+	}
 	// === Скаляр ===
 	if existing := sa.CurrentScope.ResolveLocal(decl.Name); existing != nil {
 		sa.addError("1505", fmt.Sprintf("Variable '%s' already declared in this scope", decl.Name),
@@ -984,6 +1075,43 @@ func (sa *SemanticAnalyzer) analyzeExpressionAndGetType(expr front.Node) string 
 }
 
 func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
+	if assign.Name == "self" {
+		sa.addError("1580",
+			"'self.' is only for methods of the current class — use 'this.' for fields",
+			assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+		return assign
+	}
+	if assign.Name == "this" {
+		if sa.CurrentObject == nil {
+			sa.addError("1584", "'this' is only available inside a class method",
+				assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+			return assign
+		}
+		sa.checkObjectFieldWrite(sa.CurrentObject, assign, false)
+		return assign
+	}
+	if od := sa.objectByName(assign.Name); od != nil {
+		sa.checkObjectFieldWrite(od, assign, false)
+		return assign
+	}
+	if sa.RefVars[assign.Name] {
+		sa.addError("1598",
+			fmt.Sprintf("Cannot assign to reference parameter '%s' — references are read-only", assign.Name),
+			assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+		return assign
+	}
+	if osym := sa.CurrentScope.Resolve(assign.Name); osym != nil && osym.Type == "Object" && assign.Field != "" {
+		od := sa.objectByName(sa.ObjectOrigin[assign.Name])
+		if od == nil {
+			sa.addError("1585",
+				fmt.Sprintf("Cannot determine which object is inside '%s' — field '%s' cannot be resolved statically",
+					assign.Name, assign.Field),
+				assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+			return assign
+		}
+		sa.checkObjectFieldWrite(od, assign, osym.IsConst)
+		return assign
+	}
 	sym := sa.CurrentScope.Resolve(assign.Name)
 	if sym == nil {
 		sa.addError("1508", fmt.Sprintf("Undefined variable '%s'", assign.Name),
@@ -1084,21 +1212,18 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 	}
 
 	exprType := sa.analyzeExpressionAndGetType(assign.Expr)
-
-	if utils.IsUnionType(sym.Type) {
-		if exprType == "void" {
-			sym.CurrentType = ""
-			return assign
-		}
-		if !utils.IsTypeInUnion(sym.Type, exprType) {
-			sa.addError("0612",
-				fmt.Sprintf("Type '%s' is not in union '%s'", exprType, sym.Type),
+	if sym.Type == "Object" {
+		if exprType != "Object" && exprType != "void" && exprType != "" {
+			sa.addError("1510",
+				fmt.Sprintf("Type mismatch: cannot assign '%s' to '%s' (variable '%s')",
+					exprType, sym.Type, assign.Name),
 				assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
 			return assign
 		}
-		sym.CurrentType = exprType
+		sa.ObjectOrigin[assign.Name] = sa.exprOrigin(assign.Expr)
 		return assign
 	}
+	if utils.IsUnionType(sym.Type) {
 
 	if exprType == "void" {
 		if sym.Type == "any" {
@@ -1478,6 +1603,12 @@ func (sa *SemanticAnalyzer) analyzeIdent(ident *front.Ident) front.Node {
 	if ident.Name == "true" || ident.Name == "false" {
 		return ident
 	}
+	if ident.Name == "this" || ident.Name == "self" {
+		sa.addError("1584",
+			fmt.Sprintf("'%s' is not a value — use 'this.field', 'this.method()' or 'self.method()'", ident.Name),
+			ident.GetLine(), ident.GetColumn(), sa.CurrentFile)
+		return ident
+	}
 	sym := sa.CurrentScope.Resolve(ident.Name)
 	if sym == nil {
 		sa.addError("1514", fmt.Sprintf("Undefined identifier '%s'", ident.Name),
@@ -1487,6 +1618,29 @@ func (sa *SemanticAnalyzer) analyzeIdent(ident *front.Ident) front.Node {
 }
 
 func (sa *SemanticAnalyzer) analyzeReturn(ret *front.ReturnStmt) front.Node {
+	if ret.Expr != nil {
+		switch e := ret.Expr.(type) {
+		case *front.Ident:
+			if e.Name == "this" || e.Name == "self" {
+				sa.addError("1589",
+					fmt.Sprintf("Cannot return '%s' — return a field instead: 'return this.field'", e.Name),
+					ret.GetLine(), ret.GetColumn(), sa.CurrentFile)
+				return ret
+			}
+			if sa.RefVars[e.Name] {
+				sa.addError("1589",
+					fmt.Sprintf("Cannot return reference '%s' — return a value: 'return *%s'", e.Name, e.Name),
+					ret.GetLine(), ret.GetColumn(), sa.CurrentFile)
+				return ret
+			}
+		case *front.UnaryExpr:
+			if e.Op == "&" {
+				sa.addError("1589", "Cannot return a reference",
+					ret.GetLine(), ret.GetColumn(), sa.CurrentFile)
+				return ret
+			}
+		}
+	}
 	if sa.CurrentFunction.ReturnType == "void" {
 		if ret.Expr != nil {
 			sa.addError("1515", "Cannot return value from void function",
@@ -1552,6 +1706,45 @@ func isUnderscorePlaceholder(node front.Node) bool {
 }
 
 func (sa *SemanticAnalyzer) checkCallArgType(idx int, arg front.Node, param *front.Param) {
+	if arg == nil {
+		return
+	}
+	ref, isRef := arg.(*front.UnaryExpr)
+	isRef = isRef && ref.Op == "&"
+	if param.IsRef {
+		if isRef {
+			base := sa.getNodeType(ref.Expr)
+			if base != param.Type && base != "" && param.Type != "any" {
+				sa.addError("1520",
+					fmt.Sprintf("Argument %d type mismatch: expected '%s', got '%s'",
+						idx+1, param.Type, base),
+					arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
+			}
+			return
+		}
+		if id, ok := arg.(*front.Ident); ok && sa.RefVars[id.Name] {
+			if id.Name != param.Type && param.Type != "any" {
+				base := sa.getNodeType(id)
+				if base != param.Type && base != "" {
+					sa.addError("1520",
+						fmt.Sprintf("Argument %d type mismatch: expected '%s', got '%s'",
+							idx+1, param.Type, base),
+						arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
+				}
+			}
+			return
+		}
+		sa.addError("1592",
+			fmt.Sprintf("Argument %d: parameter '%s' is a reference — pass '&value'", idx+1, param.Name),
+			arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
+		return
+	}
+	if isRef {
+		sa.addError("1593",
+			fmt.Sprintf("Argument %d: parameter '%s' is not a reference — remove '&'", idx+1, param.Name),
+			arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
+		return
+	}
 	argType := sa.getNodeType(arg)
 	paramType := param.Type
 
@@ -1666,6 +1859,17 @@ func (sa *SemanticAnalyzer) analyzeCallArgs(
 }
 
 func (sa *SemanticAnalyzer) analyzeCall(call *front.CallExpr) front.Node {
+	if call.Receiver == "self" || call.Receiver == "this" {
+		return sa.analyzeMethodCall(call)
+	}
+	if call.Receiver != "" && !strings.Contains(call.Name, ".") {
+		if od := sa.objectByName(call.Receiver); od != nil {
+			return sa.analyzeMethodCall(call)
+		}
+		if rsym := sa.CurrentScope.Resolve(call.Receiver); rsym != nil && rsym.Type == "Object" {
+			return sa.analyzeMethodCall(call)
+		}
+	}
 	args := call.Args
 	isModuleCall := false
 	if call.Receiver != "" {
@@ -1971,7 +2175,7 @@ func (sa *SemanticAnalyzer) isValidType(typ string) bool {
 		"int": true, "uwee": true, "wee": true, "long": true,
 		"string": true, "float": true, "double": true,
 		"bool": true, "char": true, "arr": true, "dict": true,
-		"void": true, "any": true,
+		"void": true, "any": true, "Object": true,
 	}
 	return validTypes[typ]
 }
@@ -2087,6 +2291,8 @@ func (sa *SemanticAnalyzer) getNodeType(node front.Node) string {
 		return "string"
 	case *front.ErrorInstance:
 		return n.TypeName
+	case *front.ObjectInstance:
+		return "Object"
 	case *front.Ident:
 		if n.Name == "true" || n.Name == "false" {
 			return "bool"
@@ -2097,6 +2303,25 @@ func (sa *SemanticAnalyzer) getNodeType(node front.Node) string {
 		}
 		return ""
 	case *front.FieldAccess:
+		if n.Object == "this" {
+			if f := sa.objectField(sa.CurrentObject, n.Field); f != nil {
+				return f.Type
+			}
+			return ""
+		}
+		if od := sa.objectByName(n.Object); od != nil {
+			if f := sa.objectField(od, n.Field); f != nil {
+				return f.Type
+			}
+			return ""
+		}
+		if osym := sa.CurrentScope.Resolve(n.Object); osym != nil && osym.Type == "Object" {
+			od := sa.objectByName(sa.ObjectOrigin[n.Object])
+			if f := sa.objectField(od, n.Field); f != nil {
+				return f.Type
+			}
+			return ""
+		}
 		sym := sa.CurrentScope.Resolve(n.Object)
 		if sym == nil {
 			return ""
@@ -2178,6 +2403,9 @@ func (sa *SemanticAnalyzer) getNodeType(node front.Node) string {
 		}
 		return thenType
 	case *front.CallExpr:
+		if m, _ := sa.methodTarget(n); m != nil {
+			return m.ReturnType
+		}
 		simpleName := n.Name
 		if strings.Contains(simpleName, ".") {
 			simpleName = simpleName[strings.LastIndex(simpleName, ".")+1:]
@@ -2260,7 +2488,7 @@ func (sa *SemanticAnalyzer) addError(code, message string, line, col int, file s
 	if file == "" {
 		file = sa.CurrentFile
 	}
-	sa.Errors = append(sa.Errors, errors.SkorpionError{
+	sa.Errors = append(sa.Errors, errors.WskError{
 		Code: code, Message: message, Line: line, Column: col, File: file,
 	})
 	errors.NewError(code, message, line, col, file)
@@ -2426,9 +2654,21 @@ func (sa *SemanticAnalyzer) collectUsedIdents(node front.Node, used map[string]b
 			sa.collectUsedIdents(n.Expr, used)
 		}
 	case *front.CallExpr:
+		if n.Receiver != "" {
+			used[n.Receiver] = true
+		}
+		if n.ReceiverNode != nil {
+			sa.collectUsedIdents(n.ReceiverNode, used)
+		}
 		for _, arg := range n.Args {
 			if arg != nil {
 				sa.collectUsedIdents(arg, used)
+			}
+		}
+	case *front.ObjectInstance:
+		for _, value := range n.Fields {
+			if value != nil {
+				sa.collectUsedIdents(value, used)
 			}
 		}
 	case *front.CallRangeExpr:
@@ -2707,6 +2947,22 @@ func (sa *SemanticAnalyzer) analyzeThrow(throw *front.ThrowStmt) front.Node {
 			throw.GetLine(), throw.GetColumn(), sa.CurrentFile)
 		return throw
 	}
+	if sa.CurrentObject != nil {
+		allowed := false
+		for _, en := range sa.CurrentObject.Errors {
+			if en == exprType || en == "Error" {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			sa.addError("1594",
+				fmt.Sprintf("Object '%s' does not declare 'err %s' — its classes cannot throw this error",
+					sa.CurrentObject.Name, exprType),
+				throw.GetLine(), throw.GetColumn(), sa.CurrentFile)
+			return throw
+		}
+	}
 	sa.analyzeNode(throw.Expr)
 	return throw
 }
@@ -2766,6 +3022,7 @@ func (sa *SemanticAnalyzer) containsIncludeC(node front.Node) bool {
 }
 
 func (sa *SemanticAnalyzer) resetUnionCurrentTypes() {
+	sa.resetObjectOrigins()
 	for s := sa.CurrentScope; s != nil; s = s.Parent {
 		for _, sym := range s.Symbols {
 			if utils.IsUnionType(sym.Type) {
@@ -2898,4 +3155,501 @@ func (sa *SemanticAnalyzer) arrayArgCompatible(paramType, argType string) bool {
 		return sa.arrayArgCompatible(pe, ae)
 	}
 	return false
+}
+
+// ============================================================================
+// True-OOP: объекты, классы, ссылки
+// ============================================================================
+
+func (sa *SemanticAnalyzer) objectByName(name string) *front.ObjectDecl {
+	if name == "" {
+		return nil
+	}
+	return sa.ObjectTypes[name]
+}
+
+func (sa *SemanticAnalyzer) classByName(name string) *front.ClassDecl {
+	if name == "" {
+		return nil
+	}
+	return sa.ClassTypes[name]
+}
+
+// objectMethod — метод объекта по приоритету include:
+// чем ближе 'class X' к '{', тем выше приоритет; первый найденный выигрывает.
+func (sa *SemanticAnalyzer) objectMethod(od *front.ObjectDecl, name string) (*front.Function, *front.ClassDecl) {
+	if od == nil || name == "" {
+		return nil, nil
+	}
+	for _, cn := range od.Classes {
+		cd := sa.ClassTypes[cn]
+		if cd == nil {
+			continue
+		}
+		for _, m := range cd.Methods {
+			if m != nil && m.Name == name {
+				return m, cd
+			}
+		}
+	}
+	return nil, nil
+}
+
+// classMethod — метод именно текущего класса (self.method()).
+func (sa *SemanticAnalyzer) classMethod(cd *front.ClassDecl, name string) *front.Function {
+	if cd == nil {
+		return nil
+	}
+	for _, m := range cd.Methods {
+		if m != nil && m.Name == name {
+			return m
+		}
+	}
+	return nil
+}
+
+func (sa *SemanticAnalyzer) objectField(od *front.ObjectDecl, name string) *front.ObjectField {
+	if od == nil || name == "" {
+		return nil
+	}
+	for _, f := range od.Fields {
+		if f != nil && f.Name == name {
+			return f
+		}
+	}
+	return nil
+}
+
+// exprOrigin — какое объектное имя лежит в выражении ("" — происхождение неизвестно).
+func (sa *SemanticAnalyzer) exprOrigin(expr front.Node) string {
+	switch e := expr.(type) {
+	case *front.ObjectInstance:
+		return e.ObjectName
+	case *front.Ident:
+		if od := sa.objectByName(e.Name); od != nil {
+			return od.Name
+		}
+		if sym := sa.CurrentScope.Resolve(e.Name); sym != nil && sym.Type == "Object" {
+			return sa.ObjectOrigin[e.Name]
+		}
+	}
+	return ""
+}
+
+func (sa *SemanticAnalyzer) resetObjectOrigins() {
+	for k := range sa.ObjectOrigin {
+		delete(sa.ObjectOrigin, k)
+	}
+}
+
+func (sa *SemanticAnalyzer) isObjectFieldType(t string) bool {
+	if t == "" || t == "void" {
+		return false
+	}
+	return sa.isValidType(t) || utils.IsArrayType(t) || utils.IsUnionType(t)
+}
+
+func (sa *SemanticAnalyzer) fieldTypeAccepts(declType, valueType string) bool {
+	if valueType == "" || declType == valueType {
+		return true
+	}
+	if declType == "any" {
+		return true
+	}
+	if utils.IsUnionType(declType) {
+		return utils.IsTypeInUnion(declType, valueType)
+	}
+	if utils.IsArrayType(declType) && utils.IsArrayType(valueType) {
+		return sa.arrayArgCompatible(declType, valueType)
+	}
+	return false
+}
+
+func (sa *SemanticAnalyzer) checkObjectField(od *front.ObjectDecl, field string, line, col int) {
+	if sa.objectField(od, field) == nil {
+		sa.addError("1582",
+			fmt.Sprintf("Object '%s' has no field '%s'", od.Name, field),
+			line, col, sa.CurrentFile)
+	}
+}
+
+// checkObjectFieldWrite — запись в поле объекта (this.field / A.field / z.field).
+func (sa *SemanticAnalyzer) checkObjectFieldWrite(od *front.ObjectDecl, assign *front.Assign, readOnly bool) {
+	if assign.Index != nil {
+		sa.addError("1583",
+			fmt.Sprintf("Object '%s' is not indexable", od.Name),
+			assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+		return
+	}
+	f := sa.objectField(od, assign.Field)
+	if f == nil {
+		sa.addError("1582",
+			fmt.Sprintf("Object '%s' has no field '%s'", od.Name, assign.Field),
+			assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+		return
+	}
+	if readOnly || f.IsConst {
+		sa.addError("1509",
+			fmt.Sprintf("Cannot modify constant field '%s'", assign.Field),
+			assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+		return
+	}
+	if assign.Expr == nil {
+		return
+	}
+	if assign.Op != "" && assign.Op != "=" {
+		sa.checkCompoundAssignOp(assign, f.Type, assign.Expr)
+		return
+	}
+	vt := sa.analyzeExpressionAndGetType(assign.Expr)
+	if vt == "void" {
+		if f.Type == "any" || utils.IsUnionType(f.Type) {
+			sa.addError("1557",
+				fmt.Sprintf("Cannot assign null to field '%s' of type '%s'", f.Name, f.Type),
+				assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+		}
+		return
+	}
+	if !sa.fieldTypeAccepts(f.Type, vt) {
+		sa.addError("1510",
+			fmt.Sprintf("Type mismatch: cannot assign '%s' to field '%s' of type '%s'",
+				vt, f.Name, f.Type),
+			assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+	}
+}
+
+// methodTarget — резолв self.m() / this.m() / A.m() / z.m() без диагностики.
+func (sa *SemanticAnalyzer) methodTarget(call *front.CallExpr) (*front.Function, *front.ObjectDecl) {
+	if call == nil || call.Receiver == "" || strings.Contains(call.Name, ".") {
+		return nil, nil
+	}
+	switch call.Receiver {
+	case "self":
+		return sa.classMethod(sa.CurrentClass, call.Name), sa.CurrentObject
+	case "this":
+		m, _ := sa.objectMethod(sa.CurrentObject, call.Name)
+		return m, sa.CurrentObject
+	}
+	if od := sa.objectByName(call.Receiver); od != nil {
+		m, _ := sa.objectMethod(od, call.Name)
+		return m, od
+	}
+	if sym := sa.CurrentScope.Resolve(call.Receiver); sym != nil && sym.Type == "Object" {
+		od := sa.objectByName(sa.ObjectOrigin[call.Receiver])
+		if od == nil {
+			return nil, nil
+		}
+		m, _ := sa.objectMethod(od, call.Name)
+		return m, od
+	}
+	return nil, nil
+}
+
+// analyzeMethodCall — вызов метода: receiver не входит в fn.Params.
+func (sa *SemanticAnalyzer) analyzeMethodCall(call *front.CallExpr) front.Node {
+	recv := call.Receiver
+	if recv == "self" {
+		if sa.CurrentClass == nil {
+			sa.addError("1584", "'self' is only available inside a class method",
+				call.GetLine(), call.GetColumn(), sa.CurrentFile)
+			return call
+		}
+		m := sa.classMethod(sa.CurrentClass, call.Name)
+		if m == nil {
+			sa.addError("1588",
+				fmt.Sprintf("Class '%s' has no method '%s'", sa.CurrentClass.Name, call.Name),
+				call.GetLine(), call.GetColumn(), sa.CurrentFile)
+			return call
+		}
+		sa.analyzeCallArgs(call.Name, call.Args, m, call.GetLine(), call.GetColumn())
+		return call
+	}
+	if recv == "this" {
+		if sa.CurrentObject == nil {
+			sa.addError("1584", "'this' is only available inside a class method",
+				call.GetLine(), call.GetColumn(), sa.CurrentFile)
+			return call
+		}
+		m, _ := sa.objectMethod(sa.CurrentObject, call.Name)
+		if m == nil {
+			sa.addError("1587",
+				fmt.Sprintf("Object '%s' has no method '%s'", sa.CurrentObject.Name, call.Name),
+				call.GetLine(), call.GetColumn(), sa.CurrentFile)
+			return call
+		}
+		sa.analyzeCallArgs(call.Name, call.Args, m, call.GetLine(), call.GetColumn())
+		return call
+	}
+	od := sa.objectByName(recv)
+	if od == nil {
+		if sa.RefVars[recv] {
+			sa.addError("1581",
+				fmt.Sprintf("Cannot call method through reference '%s' — copy it first: 'Object local = *%s'",
+					recv, recv),
+				call.GetLine(), call.GetColumn(), sa.CurrentFile)
+			return call
+		}
+		sym := sa.CurrentScope.Resolve(recv)
+		if sym == nil || sym.Type != "Object" {
+			sa.addError("1514",
+				fmt.Sprintf("Undefined object or variable '%s'", recv),
+				call.GetLine(), call.GetColumn(), sa.CurrentFile)
+			return call
+		}
+		origin := sa.ObjectOrigin[recv]
+		if origin == "" {
+			sa.addError("1585",
+				fmt.Sprintf("Cannot determine which object is inside '%s' — method '%s' cannot be resolved statically",
+					recv, call.Name),
+				call.GetLine(), call.GetColumn(), sa.CurrentFile)
+			return call
+		}
+		od = sa.objectByName(origin)
+	}
+	m, _ := sa.objectMethod(od, call.Name)
+	if m == nil {
+		sa.addError("1587",
+			fmt.Sprintf("Object '%s' has no method '%s'", od.Name, call.Name),
+			call.GetLine(), call.GetColumn(), sa.CurrentFile)
+		return call
+	}
+	sa.analyzeCallArgs(call.Name, call.Args, m, call.GetLine(), call.GetColumn())
+	return call
+}
+
+// analyzeRef — '&value': только аргумент &-параметра; ссылка на ссылку запрещена.
+func (sa *SemanticAnalyzer) analyzeRef(unary *front.UnaryExpr) front.Node {
+	id, ok := unary.Expr.(*front.Ident)
+	if !ok {
+		sa.addError("1590", "'&' requires a variable or object name",
+			unary.GetLine(), unary.GetColumn(), sa.CurrentFile)
+		sa.analyzeNode(unary.Expr)
+		return unary
+	}
+	if id.Name == "this" || id.Name == "self" {
+		sa.addError("1590",
+			fmt.Sprintf("Cannot take '&%s' — it is already a reference", id.Name),
+			unary.GetLine(), unary.GetColumn(), sa.CurrentFile)
+		return unary
+	}
+	if sa.RefVars[id.Name] {
+		sa.addError("1590",
+			fmt.Sprintf("Cannot take '&%s' — a reference cannot refer to a reference", id.Name),
+			unary.GetLine(), unary.GetColumn(), sa.CurrentFile)
+		return unary
+	}
+	if sa.objectByName(id.Name) == nil && sa.CurrentScope.Resolve(id.Name) == nil {
+		sa.addError("1514",
+			fmt.Sprintf("Undefined identifier '%s'", id.Name),
+			unary.GetLine(), unary.GetColumn(), sa.CurrentFile)
+	}
+	return unary
+}
+
+// analyzeDeref — '*n': n должен быть ссылкой (или '&x', тогда *&x ≡ x).
+func (sa *SemanticAnalyzer) analyzeDeref(unary *front.UnaryExpr) front.Node {
+	if inner, ok := unary.Expr.(*front.UnaryExpr); ok && inner.Op == "&" {
+		sa.analyzeNode(inner)
+		return unary
+	}
+	id, ok := unary.Expr.(*front.Ident)
+	if !ok || !sa.RefVars[id.Name] {
+		sa.addError("1591", "'*' requires a reference (a '&'-parameter)",
+			unary.GetLine(), unary.GetColumn(), sa.CurrentFile)
+		sa.analyzeNode(unary.Expr)
+		return unary
+	}
+	return unary
+}
+
+// analyzeObjectInstance — A{} / A{field: value}: копия объекта с оверрайдами.
+func (sa *SemanticAnalyzer) analyzeObjectInstance(inst *front.ObjectInstance) front.Node {
+	od := sa.objectByName(inst.ObjectName)
+	if od == nil {
+		sa.addError("1597",
+			fmt.Sprintf("Unknown object '%s'", inst.ObjectName),
+			inst.GetLine(), inst.GetColumn(), sa.CurrentFile)
+		return inst
+	}
+	for name, value := range inst.Fields {
+		f := sa.objectField(od, name)
+		if f == nil {
+			sa.addError("1582",
+				fmt.Sprintf("Object '%s' has no field '%s'", od.Name, name),
+				value.GetLine(), value.GetColumn(), sa.CurrentFile)
+			continue
+		}
+		if f.IsConst {
+			sa.addError("1595",
+				fmt.Sprintf("Cannot override constant field '%s' of object '%s'", name, od.Name),
+				value.GetLine(), value.GetColumn(), sa.CurrentFile)
+			continue
+		}
+		vt := sa.analyzeExpressionAndGetType(value)
+		if vt == "void" {
+			if f.Type == "any" || utils.IsUnionType(f.Type) {
+				sa.addError("1557",
+					fmt.Sprintf("Cannot assign null to field '%s' of type '%s'", name, f.Type),
+					value.GetLine(), value.GetColumn(), sa.CurrentFile)
+			}
+			continue
+		}
+		if !sa.fieldTypeAccepts(f.Type, vt) {
+			sa.addError("1532",
+				fmt.Sprintf("Field '%s' type mismatch: expected '%s', got '%s'", name, f.Type, vt),
+				value.GetLine(), value.GetColumn(), sa.CurrentFile)
+		}
+	}
+	for _, f := range od.Fields {
+		if _, passed := inst.Fields[f.Name]; passed {
+			continue
+		}
+		if f.DefaultValue == nil && (f.Type == "any" || utils.IsUnionType(f.Type)) {
+			sa.addError("1595",
+				fmt.Sprintf("Field '%s' of object '%s' has type '%s' and no default — it must be specified in '%s{...}'",
+					f.Name, od.Name, f.Type, od.Name),
+				inst.GetLine(), inst.GetColumn(), sa.CurrentFile)
+		}
+	}
+	return inst
+}
+
+func (sa *SemanticAnalyzer) registerClassDecl(cd *front.ClassDecl) {
+	if cd == nil {
+		return
+	}
+	if _, exists := sa.ClassTypes[cd.Name]; exists {
+		sa.addError("1500",
+			fmt.Sprintf("Class '%s' already declared", cd.Name),
+			cd.GetNameLine(), cd.GetNameColumn(), cd.File)
+		return
+	}
+	sa.ClassTypes[cd.Name] = cd
+	seen := make(map[string]bool)
+	for _, m := range cd.Methods {
+		if m == nil {
+			continue
+		}
+		if seen[m.Name] {
+			sa.addError("1500",
+				fmt.Sprintf("Method '%s' already declared in class '%s'", m.Name, cd.Name),
+				m.GetNameLine(), m.GetNameColumn(), m.File)
+			continue
+		}
+		seen[m.Name] = true
+		if !sa.isObjectFieldType(m.ReturnType) && m.ReturnType != "void" {
+			sa.addError("1506",
+				fmt.Sprintf("Unknown return type '%s' of method '%s'", m.ReturnType, m.Name),
+				m.GetLine(), m.GetColumn(), m.File)
+		}
+		for _, p := range m.Params {
+			if !sa.isObjectFieldType(p.Type) {
+				sa.addError("1506",
+					fmt.Sprintf("Unknown type '%s' of parameter '%s'", p.Type, p.Name),
+					p.GetLine(), p.GetColumn(), m.File)
+			}
+		}
+	}
+}
+
+func (sa *SemanticAnalyzer) registerObjectDecl(od *front.ObjectDecl) {
+	if od == nil {
+		return
+	}
+	if existing := sa.GlobalScope.Resolve(od.Name); existing != nil {
+		sa.addError("1500",
+			fmt.Sprintf("Name '%s' already declared", od.Name),
+			od.GetNameLine(), od.GetNameColumn(), od.File)
+		return
+	}
+	sa.ObjectTypes[od.Name] = od
+	sa.CurrentFile = od.File
+	seen := make(map[string]bool)
+	for _, f := range od.Fields {
+		if f == nil {
+			continue
+		}
+		if seen[f.Name] {
+			sa.addError("1505",
+				fmt.Sprintf("Field '%s' already declared in object '%s'", f.Name, od.Name),
+				f.GetLine(), f.GetColumn(), od.File)
+			continue
+		}
+		seen[f.Name] = true
+		if !sa.isObjectFieldType(f.Type) {
+			sa.addError("1506",
+				fmt.Sprintf("Unknown type '%s' of field '%s'", f.Type, f.Name),
+				f.GetLine(), f.GetColumn(), od.File)
+			continue
+		}
+		if f.IsConst && f.DefaultValue == nil {
+			sa.addError("1573",
+				fmt.Sprintf("Constant field '%s' of object '%s' requires an initializer", f.Name, od.Name),
+				f.GetLine(), f.GetColumn(), od.File)
+			continue
+		}
+		if f.DefaultValue != nil {
+			sa.CurrentScope = NewScope(sa.GlobalScope, false)
+			vt := sa.analyzeExpressionAndGetType(f.DefaultValue)
+			if vt == "void" {
+				if f.Type == "any" || utils.IsUnionType(f.Type) {
+					sa.addError("1557",
+						fmt.Sprintf("Cannot assign null to field '%s' of type '%s'", f.Name, f.Type),
+						f.DefaultValue.GetLine(), f.DefaultValue.GetColumn(), od.File)
+				}
+			} else if !sa.fieldTypeAccepts(f.Type, vt) {
+				sa.addError("1507",
+					fmt.Sprintf("Type mismatch: cannot assign '%s' to field '%s' of type '%s'",
+						vt, f.Name, f.Type),
+					f.DefaultValue.GetLine(), f.DefaultValue.GetColumn(), od.File)
+			}
+		}
+	}
+	for _, cn := range od.Classes {
+		if sa.classByName(cn) == nil {
+			sa.addError("1586",
+				fmt.Sprintf("Unknown class '%s' in include of object '%s'", cn, od.Name),
+				od.GetNameLine(), od.GetNameColumn(), od.File)
+		}
+	}
+	for _, en := range od.Errors {
+		if en == "Error" {
+			continue
+		}
+		if _, ok := sa.ErrorTypes[en]; !ok {
+			sa.addError("1560",
+				fmt.Sprintf("Unknown error type '%s' in 'err' of object '%s'", en, od.Name),
+				od.GetNameLine(), od.GetNameColumn(), od.File)
+		}
+	}
+	sa.GlobalScope.Define(od.Name, SYM_CONST, "Object", od.IsExport)
+}
+
+// analyzeObjects — тела методов анализируются в контексте каждого объекта:
+// один класс может быть подключён к нескольким объектам с разным набором полей.
+func (sa *SemanticAnalyzer) analyzeObjects() {
+	for _, od := range sa.Program.Objects {
+		if od == nil {
+			continue
+		}
+		for _, cn := range od.Classes {
+			cd := sa.classByName(cn)
+			if cd == nil {
+				continue
+			}
+			for _, m := range cd.Methods {
+				if m == nil {
+					continue
+				}
+				sa.CurrentObject = od
+				sa.CurrentClass = cd
+				sa.CurrentFunction = m
+				sa.CurrentFile = m.File
+				sa.CurrentScope = NewScope(sa.GlobalScope, false)
+				sa.analyzeFunction(m)
+			}
+		}
+	}
+	sa.CurrentObject = nil
+	sa.CurrentClass = nil
 }

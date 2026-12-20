@@ -1,6 +1,6 @@
 // Package naming — централизованное построение имён переменных, файлов, путей.
 //
-// Все правила именования в Skorpion собраны здесь. Если нужно изменить формат
+// Все правила именования в Weesk собраны здесь. Если нужно изменить формат
 // (например, добавить namespace prefix или изменить разделитель), меняем только в этом пакете.
 package utils
 
@@ -28,11 +28,11 @@ func GlobalVarAlias(alias, varName string) string {
 	return alias + "." + varName
 }
 
-// cFuncPrefix — префикс C-функций, порождённых из Skorpion-кода.
+// cFuncPrefix — префикс C-функций, порождённых из Weesk-кода.
 // Меняется ТОЛЬКО здесь: и определение, и вызов идут через CFunctionName.
-const cFuncPrefix = "__sk__"
+const cFuncPrefix = "__wsk__"
 
-// CFunctionName строит имя C-функции из Skorpion-имени.
+// CFunctionName строит имя C-функции из Weesk-имени.
 //
 //	main            → main         (точка входа C)
 //	__sk__get_config→ __sk__get_config (уже C-имя, не трогаем)
@@ -44,8 +44,8 @@ func CFunctionName(skName string) string {
 		return "main"
 	}
 	if strings.HasPrefix(skName, cFuncPrefix) ||
-		strings.HasPrefix(skName, "sk_") ||
-		strings.HasPrefix(skName, "any_") {
+		strings.HasPrefix(skName, "wsk_") ||
+		strings.HasPrefix(skName, "any") {
 		return skName
 	}
 	return cFuncPrefix + skName
@@ -87,13 +87,13 @@ func CFunctionNameHashed(module, name string) string {
 // LibraryFileName строит имя файла .sklib.
 // Формат: LIBRARY-<name>-<version>.sklib
 func LibraryFileName(name, version string) string {
-	return fmt.Sprintf("LIBRARY-%s-%s.sklib", name, version)
+	return fmt.Sprintf("LIBRARY-%s-%s.wsklib", name, version)
 }
 
 // PackageFileName строит имя файла .skpkg.
 // Формат: <name>-<version>.skpkg
 func PackageFileName(name, version string) string {
-	return fmt.Sprintf("%s-%s.skpkg", name, version)
+	return fmt.Sprintf("%s-%s.wskpkg", name, version)
 }
 
 // ============================================================================

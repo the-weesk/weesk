@@ -67,7 +67,7 @@ var ErrorCodes = map[string]ErrorCode{
 	"0101": {
 		Code:        "0101",
 		Message:     "Unknown character '|'",
-		Description: "A single '|' is not valid in Skorpion. Did you mean '||' (logical OR)?",
+		Description: "A single '|' is not valid in Weesk. Did you mean '||' (logical OR)?",
 		Tip:         "Use '||' for logical OR. '|' is not supported.",
 		Example:     "// Wrong:\nif (a | b) { ... }\n\n// Right:\nif (a || b) { ... }",
 	},
@@ -582,12 +582,32 @@ var ErrorCodes = map[string]ErrorCode{
 		Tip:         "Use: 'defer myFunc(args)'.",
 		Example:     "// Wrong:\ndefer myFunc\n\n// Right:\ndefer myFunc()",
 	},
+	// --- 0710-0728: True-OOP (object / class / object instance) ---
+	"0710": {Code: "0710", Message: "Expected object name", Description: "After 'object' (and optional '*'), an object name is expected.", Tip: "Use: 'object Name include { ... }' or 'object *Name include { ... }'."},
+	"0711": {Code: "0711", Message: "Expected 'include' after object name", Description: "An object declaration must continue with the 'include' keyword.", Tip: "Use: 'object Name include { ... }'."},
+	"0712": {Code: "0712", Message: "Expected '{' after 'include'", Description: "The include block must be opened with '{'.", Tip: "Add '{' after 'include'."},
+	"0713": {Code: "0713", Message: "Unexpected member in object include", Description: "The include block accepts only: 'class Name', 'err ErrName', 'type field', 'type field = value', 'const type CNAME = value'.", Tip: "Check the member syntax inside 'include { ... }'."},
+	"0714": {Code: "0714", Message: "Expected class name in include", Description: "After 'class' inside the include block, a class name is expected.", Tip: "Use: 'class MyClass' inside 'include { ... }'."},
+	"0715": {Code: "0715", Message: "Expected error type after 'err'", Description: "After 'err' inside the include block, an error type name is expected.", Tip: "Use: 'err MyError' where MyError is declared with 'new MyError{...} inherit Error'."},
+	"0716": {Code: "0716", Message: "Expected type after 'const' in object", Description: "After 'const' inside the include block, a field type is expected.", Tip: "Use: 'const int CNAME = value'."},
+	"0717": {Code: "0717", Message: "Expected field name in object", Description: "After the type inside the include block, a field or constant name is expected.", Tip: "Use: 'int fieldName' or 'const int CNAME = value'."},
+	"0718": {Code: "0718", Message: "Object constant requires initializer", Description: "A constant field of an object must have an initializer.", Tip: "Use: 'const int CNAME = value'."},
+	"0719": {Code: "0719", Message: "Expected '}' after object include", Description: "The include block was not closed with '}'.", Tip: "Add '}' at the end of the include block."},
+	"0720": {Code: "0720", Message: "Expected class name", Description: "After 'class', a class name is expected.", Tip: "Use: 'class MyClass { ... }'."},
+	"0721": {Code: "0721", Message: "Expected '{' after class name", Description: "The class body must be opened with '{'.", Tip: "Add '{' after the class name."},
+	"0722": {Code: "0722", Message: "Expected method declaration in class", Description: "Inside a class body, only method declarations are allowed.", Tip: "Use: 'type methodName(args) { ... }' inside the class."},
+	"0723": {Code: "0723", Message: "Expected '}' after class body", Description: "The class body was not closed with '}'.", Tip: "Add '}' at the end of the class."},
+	"0724": {Code: "0724", Message: "Declaration only at module level", Description: "'object' and 'class' declarations are only allowed at module level; 'err' is only allowed inside an object include block.", Tip: "Move the declaration to the top level of the module."},
+	"0725": {Code: "0725", Message: "Expected field name in object instance", Description: "Inside 'Name{...}', field names are expected.", Tip: "Use: 'Name{field: value}'."},
+	"0726": {Code: "0726", Message: "Expected ':' after field name in object instance", Description: "After a field name, ':' and a value are expected.", Tip: "Use: 'Name{field: value}'."},
+	"0727": {Code: "0727", Message: "Duplicate field in object instance", Description: "The same field name appears more than once in an object instance.", Tip: "Remove the duplicate field."},
+	"0728": {Code: "0728", Message: "Expected '}' after object instance fields", Description: "The object instance field list was not closed with '}'.", Tip: "Add '}' after the fields."},
 
 	// ============================================================================
 	// 1500-1599: Semantic errors
 	// ============================================================================
 	"1500": {Code: "1500", Message: "Name already declared", Description: "A function or error type with this name already exists.", Tip: "Rename it or remove the duplicate."},
-	"1501": {Code: "1501", Message: "No main() function found", Description: "Every Skorpion program needs a main() function.", Tip: "Add 'void main(arr args) { ... }' to your program."},
+	"1501": {Code: "1501", Message: "No main() function found", Description: "Every Weesk program needs a main() function.", Tip: "Add 'void main(arr args) { ... }' to your program."},
 	"1502": {Code: "1502", Message: "main() must return void", Description: "The main function must have return type 'void'.", Tip: "Change to 'void main(arr args) { ... }'."},
 	"1503": {Code: "1503", Message: "main() must take exactly one parameter", Description: "main() must take one parameter of type 'arr'.", Tip: "Use: 'void main(arr args) { ... }'."},
 	"1504": {Code: "1504", Message: "main() parameter must be of type 'arr'", Description: "The parameter of main() must be 'arr'.", Tip: "Use: 'void main(arr args) { ... }'."},
@@ -662,6 +682,25 @@ var ErrorCodes = map[string]ErrorCode{
 	"1575": {Code: "1575", Message: "Array element type not supported in global constant", Description: "The element type of a global array constant is not supported by the code generator.", Tip: "Use int, string, float, double, bool, char, any, arr[...], or dict."},
 	"1576": {Code: "1576", Message: "Variadic parameter must be last", Description: "A `...name` variadic parameter must be the last parameter in the list.", Tip: "Move the variadic parameter to the end of the parameter list."},
 	"1577": {Code: "1577", Message: "Only one variadic parameter allowed", Description: "A function may have at most one variadic parameter.", Tip: "Remove one of the `...name` parameters."},
+	// --- 1580-1598: True-OOP ---
+	"1580": {Code: "1580", Message: "'self.' is only for methods", Description: "'self.' can only be followed by a method of the current class. Fields are accessed with 'this.'.", Tip: "Use 'this.field' for fields and 'self.method()' for methods of the current class."},
+	"1581": {Code: "1581", Message: "Cannot access object member through reference", Description: "A '&'-parameter is a read-only reference. To work with the value, copy it first.", Tip: "Use 'Object local = *n' and then 'local.field'."},
+	"1582": {Code: "1582", Message: "Object has no field", Description: "The object does not declare this field in its include block.", Tip: "Check the field name and the object declaration."},
+	"1583": {Code: "1583", Message: "Object is not indexable", Description: "Objects do not support 'x[i]' indexing.", Tip: "Use field access 'obj.field'."},
+	"1584": {Code: "1584", Message: "'this'/'self' only inside class methods", Description: "'this' and 'self' are only available inside methods of a class attached to an object.", Tip: "Move the code into a class method, or use the object name directly."},
+	"1585": {Code: "1585", Message: "Cannot determine object origin", Description: "The variable holds 'Object', but the compiler cannot statically determine which object is inside (parameter, uninitialized variable, or after a branch). Member access requires known origin.", Tip: "Assign a concrete object first: 'Object z = A{}'."},
+	"1586": {Code: "1586", Message: "Unknown class in include", Description: "The class listed in the include block is not declared.", Tip: "Declare the class at module level: 'class MyClass { ... }'."},
+	"1587": {Code: "1587", Message: "Object has no method", Description: "None of the classes attached to the object declares this method.", Tip: "Check the method name and the include list of the object."},
+	"1588": {Code: "1588", Message: "Class has no method", Description: "The current class does not declare this method for 'self.'.", Tip: "Check the method name inside the class."},
+	"1589": {Code: "1589", Message: "Cannot return a reference", Description: "'return this', 'return self' and returning '&'-parameters are forbidden. Only values can be returned.", Tip: "Return a field value: 'return this.field', or dereference: 'return *n'."},
+	"1590": {Code: "1590", Message: "Invalid use of '&'", Description: "'&' requires a variable or object name; a reference cannot refer to a reference ('&this', '&n' where n is already a reference).", Tip: "Pass '&value' to a '&'-parameter; do not take references of references."},
+	"1591": {Code: "1591", Message: "'*' requires a reference", Description: "Dereference '*' can only be applied to a '&'-parameter.", Tip: "Use '*n' only on reference parameters."},
+	"1592": {Code: "1592", Message: "Argument must be a reference", Description: "The parameter is declared with '&', so the argument must be passed with '&'.", Tip: "Pass '&value' instead of 'value'."},
+	"1593": {Code: "1593", Message: "Argument must not be a reference", Description: "The parameter is not a reference, but the argument is passed with '&'.", Tip: "Remove '&' from the argument."},
+	"1594": {Code: "1594", Message: "Error type not allowed for this object", Description: "Object classes can only throw error types listed in the object's 'err' declarations.", Tip: "Add 'err ErrName' to the object's include block."},
+	"1595": {Code: "1595", Message: "Object field constraint violated", Description: "A constant field cannot be overridden in 'Name{...}'; fields of type 'any' or 'T<...>' without a default must be specified.", Tip: "Remove the override of the const field, or add the required field to 'Name{...}'."},
+	"1597": {Code: "1597", Message: "Unknown object", Description: "The name in 'Name{...}' is not a declared object.", Tip: "Check the object name; objects are declared with 'object Name include { ... }'."},
+	"1598": {Code: "1598", Message: "Cannot assign to reference parameter", Description: "'&'-parameters are read-only references and cannot be reassigned.", Tip: "Use a local copy: 'type x = *n' and modify 'x'."},
 
 	// ============================================================================
 	// 2000-2099: Warnings
@@ -684,22 +723,22 @@ var ErrorCodes = map[string]ErrorCode{
 	// 3000-3099: Builder / Linker
 	// ============================================================================
 	"3000": {Code: "3000", Message: "Compilation failed", Description: "The C compiler returned an error.", Tip: "Check the C compiler output above."},
-	"3001": {Code: "3001", Message: "Compiler not found", Description: "No C compiler was found for the target OS.", Tip: "Install gcc/clang or set a profile with 'skorpion add-win-profile'."},
+	"3001": {Code: "3001", Message: "Compiler not found", Description: "No C compiler was found for the target OS.", Tip: "Install gcc/clang or set a profile with 'weesk add-win-profile'."},
 
 	// ============================================================================
 	// 3100-3199: Libraries
 	// ============================================================================
-	"3100": {Code: "3100", Message: "Cannot read library file", Description: "The .sklib file could not be read. It might be corrupted or have wrong permissions.", Tip: "Re-copy the .sklib file, or rebuild it with 'skorpion build-lib'."},
+	"3100": {Code: "3100", Message: "Cannot read library file", Description: "The .wsklib file could not be read. It might be corrupted or have wrong permissions.", Tip: "Re-copy the .wsklib file, or rebuild it with 'weesk build-lib'."},
 	"3101": {Code: "3101", Message: "Library not found", Description: "The library was not found in the configured libs directory.", Tip: "Check the path and that libs[\"path/\"] in manifest.spc points to the right folder."},
-	"3102": {Code: "3102", Message: "Multiple library versions", Description: "Multiple .sklib files found in the library directory, but no @version was specified.", Tip: "Specify the version: 'use lib:author/name@1.0.0'."},
-	"3103": {Code: "3103", Message: "Library version mismatch", Description: "The version in the import path doesn't match the version inside the .sklib file.", Tip: "Check the version in the import path and the file name."},
-	"3104": {Code: "3104", Message: "Cannot write .sklib", Description: "Failed to write the library file. Check write permissions.", Tip: "Check write permissions for the output directory."},
+	"3102": {Code: "3102", Message: "Multiple library versions", Description: "Multiple .wsklib files found in the library directory, but no @version was specified.", Tip: "Specify the version: 'use lib:author/name@1.0.0'."},
+	"3103": {Code: "3103", Message: "Library version mismatch", Description: "The version in the import path doesn't match the version inside the .wsklib file.", Tip: "Check the version in the import path and the file name."},
+	"3104": {Code: "3104", Message: "Cannot write .wsklib", Description: "Failed to write the library file. Check write permissions.", Tip: "Check write permissions for the output directory."},
 	"3105": {Code: "3105", Message: "Library has no exportable functions", Description: "The library project has no functions marked as exportable.", Tip: "Remove '*' from function signatures to make them exportable."},
 	"3106": {Code: "3106", Message: "Invalid library spec", Description: "The library path is malformed. Expected format: 'lib:author/name[@version]'.", Tip: "Use: 'use lib:author/name@1.0.0'."},
 	"3107": {Code: "3107", Message: "Library dependency not imported", Description: "The library requires a dependency that is not imported in the current project.", Tip: "Add 'use lib:...' for the dependency BEFORE the library that needs it."},
 	"3108": {Code: "3108", Message: "Library has no authors", Description: "A library must declare at least one author in manifest.spc.", Tip: "Add authors[(\"your-name\")] to manifest.spc."},
-	"3109": {Code: "3109", Message: "Library author mismatch", Description: "The author in the import path doesn't match the author declared inside the .sklib file.", Tip: "Check that the library is placed in the correct author directory."},
-	"3110": {Code: "3110", Message: "Not a .sklib file", Description: "The file is not a valid Skorpion library. Magic bytes 'SKLB' not found at the start.", Tip: "Check that the file is really a .sklib built by 'skorpion build-lib'."},
+	"3109": {Code: "3109", Message: "Library author mismatch", Description: "The author in the import path doesn't match the author declared inside the .wsklib file.", Tip: "Check that the library is placed in the correct author directory."},
+	"3110": {Code: "3110", Message: "Not a .wsklib file", Description: "The file is not a valid Weesk library. Magic bytes 'WSKB' not found at the start.", Tip: "Check that the file is really a .wsklib built by 'weesk build-lib'."},
 	"3111": {Code: "3111", Message: "Library must have a name", Description: "A library project must declare `name[\"...\"]` in manifest.spc.", Tip: "Add name[\"your-lib\"] to manifest.spc."},
 
 	// ============================================================================

@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"skrp/res/front"
-	"skrp/res/utils"
+	"weesk/res/front"
+	"weesk/res/utils"
 )
 
 var ErrDeclined = errors.New("declined by user")
@@ -253,7 +253,7 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 	allWarnings := append(foreign, dangerous...)
 	if len(allWarnings) > 0 && !opts.AllowForeign {
 		if !confirm(ConfirmForeignFiles,
-			"This package ships non-standard files. Skorpion does not vouch for them. Install anyway?",
+			"This package ships non-standard files. Weesk does not vouch for them. Install anyway?",
 			allWarnings, false) {
 			return nil, ErrDeclined
 		}

@@ -1,16 +1,16 @@
 package backend
 
-import "skrp/res/front"
+import "weesk/res/front"
 
 // ============================================================================
-// IR — семантическое промежуточное представление Skorpion.
+// IR — семантическое промежуточное представление Weesk.
 //
 // КЛЮЧЕВОЙ ПРИНЦИП: pipeline НЕ ЗНАЕТ про C.
 // Никаких имён C-функций (sk_int_add), никаких C-макросов (SK_NULL_int),
 // никаких C-выражений ("t1.value") в IR-инструкциях не должно быть.
 // Только:
 //   - имена IR-переменных ("t1", "foo"),
-//   - Skorpion-типы ("int", "string", "T<int,string>"),
+//   - Weesk-типы ("int", "string", "T<int,string>"),
 //   - литералы ("5", "hello", true).
 //
 // Backend (codegen.go, llvm.go, ...) — единственный, кто знает про C.
@@ -18,7 +18,7 @@ import "skrp/res/front"
 // pipeline.go и ir.go не трогаются.
 //
 // Три уровня:
-//   - IRValue — переменная + её Skorpion-тип.
+//   - IRValue — переменная + её Weesk-тип.
 //   - IRInstruction — одна операция над IR-переменными.
 //   - IRFunction / IRProgram — контейнеры.
 // ============================================================================
@@ -184,7 +184,7 @@ const (
 // Соглашения:
 //   - Result — имя переменной, куда положить результат ("" если нет результата).
 //   - Arg1/Arg2/Arg3 — имена переменных ИЛИ литералы (для OpConst*).
-//   - ReturnType — Skorpion-тип результата (для OpCast — целевой тип).
+//   - ReturnType — Weesk-тип результата (для OpCast — целевой тип).
 //   - Metadata — для редких случаев (TrimSet для OpFormatTrim, ElemType для OpArrayNew).
 type IRInstruction struct {
 	Op         Opcode
@@ -202,18 +202,27 @@ type IRInstruction struct {
 	// OpArrayNew: "int", "string", "any", "arr[int]" — тип элемента.
 	// OpFormatTrim: набор символов для TrimSet.
 	// OpTryRegister: "0" или "1" (kind).
-	// OpPromiseNew: Skorpion-тип promise.
+	// OpPromiseNew: Weesk-тип promise.
+	// OpObjectGet/OpObjectSet: имя конкретного объекта (статический резолв).
+	// OpCopy при ReturnType == "Object": имя конкретного объекта.
 	Metadata string
 }
 
 // IRParam — параметр функции.
 type IRParam struct {
-	Name string
-	Type string
+	IsRef  bool // &-параметр: read-only заимствование
+	IsThis bool // неявный receiver метода (мутабельный доступ к полям)
+	Name   string
+	Type   string
 }
 
 // IRFunction — одна функция в IR.
 type IRFunction struct {
+	ObjectOrigins  map[string]string // имя переменной → имя объекта ("" = неизвестно)
+	RefVars        map[string]bool   // имена &-параметров
+	ReceiverObject string            // объект, для которого собран метод
+	ReceiverClass  string            // класс, из которого собран метод
+	ReceiverParam  string            // IR-имя параметра-this
 	Name           string
 	CName          string // legacy: сохраняется для codegen, но pipeline его не заполняет смысловым значением
 	ReturnType     string
@@ -226,7 +235,7 @@ type IRFunction struct {
 	DeferCopies    []string
 	Locals         []IRLocal
 	ArrayElemTypes map[string]string            // имя arr-переменной → тип элемента
-	VarTypes       map[string]string            // имя переменной → Skorpion-тип
+	VarTypes       map[string]string            // имя переменной → Weesk-тип
 	DictKeyTypes   map[string]map[string]string // имя dict-переменной → {key → type}
 	Instructions   []IRInstruction
 	ReturnsOwned   bool
@@ -250,11 +259,12 @@ type IRLocal struct {
 
 // IRGlobal — глобальная константа.
 //
-// В C нет константных выражений для sk_*_new(...), поэтому глобалы
+// В C нет константных выражений для wsk_*_new(...), поэтому глобалы
 // разворачиваются в статические структуры + brace-init.
 // IRGlobalInit — типизированное дерево, из которого backend рендерит
 // prelude (static-объекты) и инициализатор.
 type IRGlobal struct {
+	ObjectName       string // непустое → глобал является объектом с этим именем
 	Name             string
 	Type             string
 	Value            IRGlobalInit
@@ -305,6 +315,7 @@ type IRGlobalEntry struct {
 
 // IRProgram — вся программа в IR.
 type IRProgram struct {
+	ObjectDecls        []IRObjectDecl
 	Functions          []IRFunction
 	Globals            []IRGlobal
 	InlineC            string
@@ -406,6 +417,53 @@ func itoa(n int64) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+// ============================================================================
+// True-OOP: объекты, классы, ссылки
+//
+// Object — значение-бокс {tag, data}, где data — C-структура конкретного
+// объекта. Tag нужен ТОЛЬКО памяти (copy/free). Выбор поля и метода всегда
+// статический: происхождение переменной берётся из IRFunction.ObjectOrigins,
+// которое pipeline заполняет по данным семантики. Никакого runtime-dispatch.
+//
+//   - копия объекта:      OpCopy, ReturnType="Object", Metadata=имя объекта
+//   - вызов метода:       OpCall, receiver передаётся первым аргументом
+//   - this.field:         OpObjectGet/OpObjectSet по receiver-параметру
+// ============================================================================
+
+const (
+	OpObjectNew  Opcode = "object_new"  // Result = копия объекта Arg1 (ReturnType = "Object")
+	OpObjectGet  Opcode = "object_get"  // Result = Arg1.Arg2 (Metadata = имя объекта)
+	OpObjectSet  Opcode = "object_set"  // Arg1.Arg2 = Arg3 (Metadata = имя объекта)
+	OpFreeObject Opcode = "free_object" // освободить поля объекта и сам бокс Arg1
+	OpRef        Opcode = "ref"         // Result = &Arg1 (read-only заимствование)
+	OpDeref      Opcode = "deref"       // Result = *Arg1 (значение, rvalue)
+)
+
+// GlobalObject — глобальный объект: инициализируется в рантайме, до main.
+const GlobalObject GlobalInitKind = GlobalAny + 1
+
+// IRObjectField — поле объекта (const-поля неизменяемы у копии и у прототипа).
+type IRObjectField struct {
+	Name    string
+	Type    string
+	IsConst bool
+}
+
+// IRObjectDecl — объект в IR.
+// Init — инструкции построения прототипа (дефолты полей), выполняются один раз.
+// Classes — порядок include: чем раньше, тем выше приоритет метода.
+// Errors — err-whitelist: какие ошибки классы этого объекта вправе кидать.
+type IRObjectDecl struct {
+	Name     string
+	Module   string
+	IsExport bool
+	Fields   []IRObjectField
+	Classes  []string
+	Errors   []string
+	Init     []IRInstruction
+	Locals   []IRLocal
 }
 
 func uitoa(n uint32) string {

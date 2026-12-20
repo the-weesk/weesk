@@ -17,38 +17,38 @@ type cOwnershipResolver func(name string) (owned bool, known bool)
 
 var cOwnAllocators = map[string]bool{
 	"malloc": true, "calloc": true, "realloc": true, "strdup": true,
-
-	"sk_string_new": true, "sk_string_new_take": true,
-	"sk_string_concat": true, "sk_string_to_string": true,
-	"sk_char_to_string": true, "sk_char_add_char": true,
-	"sk_char_add_string": true, "sk_string_add_char": true,
-
-	"sk_int_to_string": true, "sk_uwee_to_string": true,
-	"sk_wee_to_string": true, "sk_long_to_string": true,
-	"sk_float_to_string": true, "sk_double_to_string": true,
-	"sk_bool_to_string":  true,
-	"sk_array_to_string": true, "sk_arr_to_string": true,
-	"sk_array_bytes_to_string": true,
-
-	"sk_array_new": true, "sk_array_copy": true,
-	"sk_array_deep_copy": true, "sk_range_new": true,
-	"sk_dict_new": true, "sk_dict_deep_copy": true,
-	"sk_any_deep_copy": true,
-
-	"any_string": true, "any_string_take": true, "any_arr": true,
+	"wsk_string_new": true, "wsk_string_new_take": true,
+	"wsk_string_concat": true, "wsk_string_to_string": true,
+	"wsk_char_to_string": true, "wsk_char_add_char": true,
+	"wsk_char_add_string": true, "wsk_string_add_char": true,
+	"wsk_int_to_string": true, "wsk_uwee_to_string": true,
+	"wsk_wee_to_string": true, "wsk_long_to_string": true,
+	"wsk_float_to_string": true, "wsk_double_to_string": true,
+	"wsk_bool_to_string":  true,
+	"wsk_array_to_string": true, "wsk_arr_to_string": true,
+	"wsk_array_bytes_to_string": true,
+	"wsk_array_new":             true, "wsk_array_copy": true,
+	"wsk_array_deep_copy": true, "wsk_range_new": true,
+	"wsk_dict_new": true, "wsk_dict_deep_copy": true,
+	"wsk_any_deep_copy": true,
+	"any_string":        true, "any_string_take": true, "any_arr": true,
 	"any_to_string": true, "any_to_arr": true, "any_to_dict": true,
+	// True-OOP
+	"wsk_object_value_copy": true, "wsk_object_deref_copy": true,
+	"any_object": true, "any_to_object": true,
 }
 
 var cOwnTransfer = map[string]bool{
-	"sk_arr_new": true, "sk_dict_ref_new": true, "any_dict": true,
+	"wsk_arr_new": true, "wsk_dict_ref_new": true, "any_dict": true,
+	"wsk_object_new": true,
 }
 
 var cOwnBorrowed = map[string]bool{
-	"SK_LITERAL":   true,
-	"sk_array_get": true, "sk_dict_get": true,
-	"sk_string_unwrap": true, "sk_arr_unwrap": true,
-	"sk_int_unwrap": true, "sk_float_unwrap": true,
-	"sk_double_unwrap": true, "sk_bool_unwrap": true,
+	"WSK_LITERAL":   true,
+	"wsk_array_get": true, "wsk_dict_get": true,
+	"wsk_string_unwrap": true, "wsk_arr_unwrap": true,
+	"wsk_int_unwrap": true, "wsk_float_unwrap": true,
+	"wsk_double_unwrap": true, "wsk_bool_unwrap": true,
 	"any_int": true, "any_float": true, "any_double": true,
 	"any_bool": true, "any_char": true, "any_null": true,
 }

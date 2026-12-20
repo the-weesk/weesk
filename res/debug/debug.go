@@ -1,4 +1,4 @@
-// Package debug — отладочный вывод Skorpion.
+// Package debug — отладочный вывод Weesk.
 //
 // Раньше `debug.Debug` импортировал `cli` только ради `Colorize` +
 // ANSI-констант. Это создавало import-cycle: `cli/profiles.go` не мог
@@ -12,8 +12,8 @@ package debug
 import (
 	"fmt"
 	"os"
-	"skrp/res/log"
 	"strings"
+	"weesk/res/log"
 )
 
 // ANSI-константы. Должны совпадать с cli.BRIGHT_BLACK / cli.BG_BLACK /

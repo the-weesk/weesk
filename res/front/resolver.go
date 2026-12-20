@@ -3,8 +3,8 @@ package front
 import (
 	"os"
 	"path/filepath"
-	"skrp/res/stdlib"
 	"strings"
+	"weesk/res/stdlib"
 )
 
 type ModuleResolver struct {

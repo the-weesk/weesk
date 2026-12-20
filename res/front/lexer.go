@@ -2,9 +2,9 @@ package front
 
 import (
 	"fmt"
-	"skrp/res/errors"
 	"strings"
 	"unicode"
+	"weesk/res/errors"
 )
 
 type TokenType int
@@ -495,6 +495,13 @@ func (l *Lexer) readIdent() Token {
 		"as":       TOKEN_KEYWORD,
 		"includeC": TOKEN_INCLUDE_C,
 		"IknowIdo": TOKEN_KEYWORD,
+		"object":   TOKEN_KEYWORD,
+		"include":  TOKEN_KEYWORD,
+		"class":    TOKEN_KEYWORD,
+		"err":      TOKEN_KEYWORD,
+		"self":     TOKEN_KEYWORD,
+		"this":     TOKEN_KEYWORD,
+		"Object":   TOKEN_KEYWORD,
 	}
 	if kwType, ok := keywords[literal]; ok {
 		tokType = kwType

@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"strings"
 
-	"skrp/res/errors"
+	"weesk/res/errors"
 )
 
 type Builder struct {

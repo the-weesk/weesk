@@ -2,7 +2,7 @@ package res
 
 // ============================================================================
 // NOTE: в этом файле используются следующие НОВЫЕ коды ошибок, которых пока
-// нет в skrp/res/errors/codes.go — их нужно добавить туда отдельным патчем:
+// нет в weesk/res/errors/codes.go — их нужно добавить туда отдельным патчем:
 //
 //   0012  — Import error
 //           (сейчас ошибочно использовался 0011 = "File not found")
@@ -35,27 +35,27 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"skrp/res/backend"
-	"skrp/res/cli"
-	"skrp/res/debug"
-	"skrp/res/errors"
-	"skrp/res/front"
-	"skrp/res/log"
-	"skrp/res/midlevel"
-	"skrp/res/skpkg"
-	"skrp/res/utils"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"weesk/res/backend"
+	"weesk/res/cli"
+	"weesk/res/debug"
+	"weesk/res/errors"
+	"weesk/res/front"
+	"weesk/res/log"
+	"weesk/res/midlevel"
+	"weesk/res/skpkg"
+	"weesk/res/utils"
 
 	"golang.org/x/term"
 )
 
-// currentSkorpionVersion — текущая версия Skorpion.
-var currentSkorpionVersion string
+// currentWeeskVersion — текущая версия Weesk.
+var currentWeeskVersion string
 
 // skorpionRepo — GitHub-репозиторий для проверки обновлений.
 // Формат: "<owner>/<repo>".
@@ -84,7 +84,7 @@ type zigCheck struct {
 }
 
 type skorpionCheck struct {
-	Current string // текущая версия Skorpion
+	Current string // текущая версия Weesk
 	Latest  string // последняя версия с GitHub, "" если не удалось
 }
 
@@ -227,7 +227,7 @@ func CommandFailed() bool { return commandFailed }
 // ============================================================
 
 func InitLang(args []string, v string) {
-	currentSkorpionVersion = v
+	currentWeeskVersion = v
 	errors.InitErrors()
 	defer errors.CloseErrors()
 
@@ -248,7 +248,7 @@ func InitLang(args []string, v string) {
 		go checkZigInBackground()
 	}
 	if !noCheckUpdates {
-		go checkSkorpionInBackground()
+		go checkWeeskInBackground()
 	}
 
 	if len(args) < 1 {
@@ -442,7 +442,7 @@ func parseFlags(args []string) []string {
 // clear-cache
 // ============================================================
 
-// handleClearCache удаляет общий кэш Skorpion:
+// handleClearCache удаляет общий кэш Weesk:
 //
 //	<CacheRoot>/logs/           (все проекты)
 //	<CacheRoot>/zig/            (если не --logs-only)
@@ -479,7 +479,7 @@ func handleClearCache() bool {
 		return true
 	}
 
-	fmt.Printf(cli.Colors.Bold("Skorpion cache: %s\n"), root)
+	fmt.Printf(cli.Colors.Bold("Weesk cache: %s\n"), root)
 	fmt.Printf(cli.Colors.Dim("Will remove %d item(s), %s:\n"),
 		len(existing), humanSize(totalBytes))
 	for _, t := range existing {
@@ -942,7 +942,7 @@ func setupZig(args []string) {
 func buildProject() {
 	startTime := time.Now()
 
-	fmt.Println(cli.Colors.Bold(cli.Colors.Cyan("Building Skorpion project...")))
+	fmt.Println(cli.Colors.Bold(cli.Colors.Cyan("Building Weesk project...")))
 
 	projectPath := buildPath
 
@@ -1064,8 +1064,9 @@ func buildProject() {
 		GlobalVars:     mainProg.GlobalVars,
 		GlobalIncludeC: mainProg.GlobalIncludeC,
 		AllFunctions:   allFunctions,
+		Objects:        mainProg.Objects,
+		Classes:        mainProg.Classes,
 	}
-
 	var optProg *front.Program
 	if noOptimize {
 		optProg = mergedProg
@@ -1076,7 +1077,7 @@ func buildProject() {
 		fmt.Println(cli.Colors.Success("Optimization complete"))
 	}
 
-	pipeline := backend.NewPipeline(optProg, cfg, currentSkorpionVersion, im)
+	pipeline := backend.NewPipeline(optProg, cfg, currentWeeskVersion, im)
 	ir := pipeline.Process()
 	fmt.Printf(cli.Colors.Info("Generated IR with %d functions\n"), len(ir.Functions))
 
@@ -1136,7 +1137,7 @@ func buildProject() {
 }
 
 func testProject() {
-	fmt.Println(cli.Colors.Bold(cli.Colors.Cyan("Testing Skorpion project...")))
+	fmt.Println(cli.Colors.Bold(cli.Colors.Cyan("Testing Weesk project...")))
 	// TODO: Реализовать тестирование
 }
 
@@ -1144,7 +1145,7 @@ func testProject() {
 func buildLib(projectPath string) {
 	startTime := time.Now()
 
-	fmt.Println(cli.Colors.Bold(cli.Colors.Cyan("Building Skorpion library...")))
+	fmt.Println(cli.Colors.Bold(cli.Colors.Cyan("Building Weesk library...")))
 
 	configPath := filepath.Join(projectPath, "manifest.spc")
 	cfg := front.ParseConfig(configPath)
@@ -1228,8 +1229,9 @@ func buildLib(projectPath string) {
 		GlobalVars:     mainProg.GlobalVars,
 		GlobalIncludeC: mainProg.GlobalIncludeC,
 		AllFunctions:   allFunctions,
+		Objects:        mainProg.Objects,
+		Classes:        mainProg.Classes,
 	}
-
 	semantic := midlevel.NewSemanticAnalyzer(mergedProg)
 	semantic.SetImportManager(im)
 	semantic.SetLibraryMode(true) // либе не нужен main()
@@ -1257,6 +1259,8 @@ func buildLib(projectPath string) {
 		GlobalVars:     mergedProg.GlobalVars,
 		GlobalIncludeC: mergedProg.GlobalIncludeC,
 		AllFunctions:   mergedProg.AllFunctions,
+		Objects:        mergedProg.Objects,
+		Classes:        mergedProg.Classes,
 	}
 	mid := midlevel.NewMidLevel(optInput)
 	optProg := mid.OptimizeIR()
@@ -1294,6 +1298,8 @@ func buildLib(projectPath string) {
 		GlobalVars:     optProg.GlobalVars,
 		GlobalIncludeC: optProg.GlobalIncludeC,
 		AllFunctions:   nil,
+		Objects:        optProg.Objects,
+		Classes:        optProg.Classes,
 	}
 
 	lib := &front.Library{
@@ -1390,10 +1396,10 @@ func checkZigInBackground() {
 	zigCheckMu.Unlock()
 }
 
-// checkSkorpionInBackground — тихо проверяет обновления Skorpion через GitHub API.
-func checkSkorpionInBackground() {
+// checkWeeskInBackground — тихо проверяет обновления Weesk через GitHub API.
+func checkWeeskInBackground() {
 	result := &skorpionCheck{
-		Current: currentSkorpionVersion,
+		Current: currentWeeskVersion,
 	}
 
 	client := &http.Client{Timeout: 15 * time.Second}
@@ -1407,7 +1413,7 @@ func checkSkorpionInBackground() {
 		return
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "Skorpion-Compiler")
+	req.Header.Set("User-Agent", "Weesk-Compiler")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1443,10 +1449,10 @@ func checkSkorpionInBackground() {
 	skorpionCheckMu.Unlock()
 }
 
-// printUpdateWarnings — выводит оба предупреждения (Zig и Skorpion), если нужно.
+// printUpdateWarnings — выводит оба предупреждения (Zig и Weesk), если нужно.
 func printUpdateWarnings() {
 	printZigWarning()
-	printSkorpionWarning()
+	printWeeskWarning()
 }
 
 func printZigWarning() {
@@ -1480,7 +1486,7 @@ func printZigWarning() {
 	printInfo(msg)
 }
 
-func printSkorpionWarning() {
+func printWeeskWarning() {
 	skorpionCheckMu.Lock()
 	r := skorpionCheckResult
 	skorpionCheckMu.Unlock()
@@ -1492,7 +1498,7 @@ func printSkorpionWarning() {
 		return
 	}
 
-	msg := "New Skorpion version available: " +
+	msg := "New Weesk version available: " +
 		cli.BRIGHT_WHITE + r.Latest + cli.RESET +
 		cli.BRIGHT_BLACK + " (current: " + r.Current + ")" + cli.RESET
 
@@ -1573,7 +1579,7 @@ func zigInstallDir() (string, error) {
 		if base == "" {
 			return "", fmt.Errorf("LOCALAPPDATA is not set")
 		}
-		return filepath.Join(base, "Skorpion", "zig"), nil
+		return filepath.Join(base, "Weesk", "zig"), nil
 	default:
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -2194,7 +2200,7 @@ func formatParams(params []*front.Param) string {
 // ============================================================
 
 func printHelp() {
-	fmt.Println(cli.Colors.Bold("Skorpion Compiler v" + currentSkorpionVersion))
+	fmt.Println(cli.Colors.Bold("Weesk Compiler v" + currentWeeskVersion))
 	fmt.Println(cli.Colors.Dim("Copyrights. (c) 2026 iamtowvee"))
 	fmt.Println()
 	fmt.Println(cli.Colors.Bold("USAGE:"))
@@ -2245,7 +2251,7 @@ func printHelp() {
 	fmt.Println()
 	fmt.Println(cli.Colors.Bold("UPDATE CHECKS:"))
 	fmt.Println("  --noCheckZigUpdates       Disable background check for Zig updates")
-	fmt.Println("  --noCheckUpdates          Disable background check for Skorpion updates")
+	fmt.Println("  --noCheckUpdates          Disable background check for Weesk updates")
 	fmt.Println()
 	fmt.Println(cli.Colors.Bold("DEBUG OPTIONS:"))
 	fmt.Println("  --uncolored               Disable all colors")
@@ -2266,7 +2272,7 @@ func printHelp() {
 	fmt.Println("  --local-log               Write log to <project>/logs/ (deleted on success)")
 	fmt.Println()
 	fmt.Println(cli.Colors.Bold("CACHE MANAGEMENT:"))
-	fmt.Println("  clear-cache [options]     Remove ALL Skorpion cache (logs, zig, profiles)")
+	fmt.Println("  clear-cache [options]     Remove ALL Weesk cache (logs, zig, profiles)")
 	fmt.Println("  clear-local [options]     Remove logs for the current project only")
 	fmt.Println()
 	fmt.Println(cli.Colors.Bold("CLEAR-CACHE OPTIONS:"))
@@ -2282,7 +2288,7 @@ func printHelp() {
 }
 
 func printVersion() {
-	fmt.Println(cli.Colors.Bold("Skorpion Compiler v" + currentSkorpionVersion))
+	fmt.Println(cli.Colors.Bold("Weesk Compiler v" + currentWeeskVersion))
 	fmt.Println(cli.Colors.Dim("Copyrights. (c) 2026 iamtowvee"))
 	fmt.Println(cli.Colors.Dim("Distributed under MIT License"))
 }

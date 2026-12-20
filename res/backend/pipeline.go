@@ -3,13 +3,13 @@ package backend
 import (
 	"fmt"
 	"os"
-	"skrp/res/debug"
-	"skrp/res/errors"
-	"skrp/res/front"
-	"skrp/res/log"
-	"skrp/res/utils"
 	"strconv"
 	"strings"
+	"weesk/res/debug"
+	"weesk/res/errors"
+	"weesk/res/front"
+	"weesk/res/log"
+	"weesk/res/utils"
 )
 
 var version string
@@ -28,6 +28,13 @@ type Pipeline struct {
 	currentFunc     *front.Function
 	currentModule   string
 	scopeStack      []map[string]string
+	// True-OOP
+	objDecls          map[string]*front.ObjectDecl
+	classDecls        map[string]*front.ClassDecl
+	currentObject     *front.ObjectDecl
+	currentClass      *front.ClassDecl
+	objectMethodCName map[string]string // "Obj.method" -> C-имя (по приоритету include)
+	classMethodCName  map[string]string // "Obj.Class.method" -> C-имя (для self.)
 }
 
 type LoopLabels struct {
@@ -47,12 +54,15 @@ func NewPipeline(prog *front.Program, cfg *front.Config, ver string, im *front.I
 
 func (p *Pipeline) Process() *IRProgram {
 	p.IR.Config = p.cfg
+	p.objDecls = make(map[string]*front.ObjectDecl)
+	p.classDecls = make(map[string]*front.ClassDecl)
+	p.objectMethodCName = make(map[string]string)
+	p.classMethodCName = make(map[string]string)
 
 	for _, code := range p.Program.GlobalIncludeC {
 		p.IR.GlobalIncludeC += code + "\n\n"
 		p.IR.InlineC += code + "\n\n"
 	}
-
 	p.analyzeAllCFunctions()
 
 	for _, g := range p.Program.GlobalVars {
@@ -75,11 +85,19 @@ func (p *Pipeline) Process() *IRProgram {
 		p.IR.ErrorDecls = append(p.IR.ErrorDecls, irDecl)
 	}
 
+	for _, cd := range p.Program.Classes {
+		if cd != nil {
+			p.classDecls[cd.Name] = cd
+		}
+	}
+	for _, od := range p.Program.Objects {
+		p.processObjectDecl(od)
+	}
+
 	allFuncs := p.Program.AllFunctions
 	if len(allFuncs) == 0 {
 		allFuncs = p.Program.Functions
 	}
-
 	processed := make(map[string]bool)
 	for _, fn := range allFuncs {
 		cname := utils.CFunctionNameHashed(fn.Module, fn.Name)
@@ -90,10 +108,9 @@ func (p *Pipeline) Process() *IRProgram {
 		p.processFunction(fn)
 	}
 
-	// Владение .sk-функций доводим до фикспойнта: импорт может быть
-	// обработан позже вызывающего, и порядок обхода не должен влиять.
-	p.resolveSkOwnership()
+	p.processObjectMethods()
 
+	p.resolveSkOwnership()
 	gc := NewGCAnalyzer(p.Program)
 	gc.Analyze(p.IR)
 	return p.IR
@@ -394,7 +411,10 @@ func (p *Pipeline) buildGlobalAny(name string, expr front.Node) (IRGlobalInit, s
 	return p.badGlobalInit(name, "any", expr)
 }
 
-// pipeline.go — заменить функцию cElemTypeForArray
+func isSkHeapType(t string) bool {
+	return t == "string" || t == "dict" || t == "any" || t == "Object" || utils.IsArrayType(t)
+}
+
 func cElemTypeCodeForArray(elemType string) (int, bool) {
 	if utils.IsArrayType(elemType) {
 		return 6, true
@@ -416,31 +436,35 @@ func cElemTypeCodeForArray(elemType string) (int, bool) {
 		return 7, true
 	case "dict":
 		return 8, true
+	case "Object":
+		return 9, true
 	}
 	return 0, false
 }
 
 func cElemTypeForArray(elemType string) (string, int, bool) {
 	if utils.IsArrayType(elemType) {
-		return "sk_arr", 6, true
+		return "wsk_arr", 6, true
 	}
 	switch elemType {
 	case "int":
-		return "sk_int", 0, true
+		return "wsk_int", 0, true
 	case "string":
-		return "sk_string", 1, true
+		return "wsk_string", 1, true
 	case "float":
-		return "sk_float", 2, true
+		return "wsk_float", 2, true
 	case "double":
-		return "sk_double", 3, true
+		return "wsk_double", 3, true
 	case "bool":
-		return "sk_bool", 4, true
+		return "wsk_bool", 4, true
 	case "any":
-		return "sk_any", 5, true
+		return "wsk_any", 5, true
 	case "char":
-		return "sk_char", 7, true
+		return "wsk_char", 7, true
 	case "dict":
-		return "sk_dict_ref", 8, true
+		return "wsk_dict_ref", 8, true
+	case "Object":
+		return "wsk_Object", 9, true
 	}
 	return "", 0, false
 }
@@ -466,6 +490,8 @@ func cZeroInitForArrayElem(elemType string) string {
 		return "{ 6, -1, { .p = NULL } }"
 	case "dict":
 		return "{ NULL, 1 }"
+	case "Object":
+		return "{ NULL, 1 }"
 	}
 	return "0"
 }
@@ -479,8 +505,8 @@ func (p *Pipeline) processFunction(fn *front.Function) {
 	p.currentFuncName = fn.Name
 	p.currentFunc = fn
 	p.currentModule = fn.Module
-
 	cname := utils.CFunctionNameHashed(fn.Module, fn.Name)
+
 	if p.IR.FunctionTable == nil {
 		p.IR.FunctionTable = make(map[string]*IRFunctionInfo)
 	}
@@ -501,6 +527,8 @@ func (p *Pipeline) processFunction(fn *front.Function) {
 		ArrayElemTypes: make(map[string]string),
 		VarTypes:       make(map[string]string),
 		DictKeyTypes:   make(map[string]map[string]string),
+		ObjectOrigins:  make(map[string]string),
+		RefVars:        make(map[string]bool),
 	}
 
 	for _, param := range fn.Params {
@@ -508,10 +536,11 @@ func (p *Pipeline) processFunction(fn *front.Function) {
 		if param.IsVariadic {
 			paramType = "arr[any]"
 		}
-
-		irFn.Params = append(irFn.Params, IRParam{Name: param.Name, Type: paramType})
+		irFn.Params = append(irFn.Params, IRParam{Name: param.Name, Type: paramType, IsRef: param.IsRef})
 		irFn.VarTypes[param.Name] = paramType
-
+		if param.IsRef {
+			irFn.RefVars[param.Name] = true
+		}
 		if utils.IsArrayType(paramType) {
 			elemType := utils.ParseArrayElemType(paramType)
 			if elemType == "" {
@@ -533,19 +562,16 @@ func (p *Pipeline) processFunction(fn *front.Function) {
 		p.processBlock(fn.Body, &irFn)
 	}
 
-	{
-		seen := make(map[string]bool, len(irFn.Locals))
-		unique := make([]IRLocal, 0, len(irFn.Locals))
-		for _, loc := range irFn.Locals {
-			if !seen[loc.Name] {
-				seen[loc.Name] = true
-				unique = append(unique, loc)
-			}
+	seen := make(map[string]bool, len(irFn.Locals))
+	unique := make([]IRLocal, 0, len(irFn.Locals))
+	for _, loc := range irFn.Locals {
+		if !seen[loc.Name] {
+			seen[loc.Name] = true
+			unique = append(unique, loc)
 		}
-		irFn.Locals = unique
 	}
+	irFn.Locals = unique
 
-	// Собираем defers
 	var deferCalls []IRInstruction
 	for _, ins := range irFn.Instructions {
 		if ins.Op == OpDefer {
@@ -567,9 +593,7 @@ func (p *Pipeline) processFunction(fn *front.Function) {
 		}
 	}
 
-	// Определяем ReturnsOwned по IR-инструкциям
 	irFn.ReturnsOwned = p.computeReturnsOwned(&irFn)
-
 	p.IR.Functions = append(p.IR.Functions, irFn)
 }
 
@@ -637,10 +661,6 @@ func (p *Pipeline) callReturnsOwned(cName string) bool {
 	return false
 }
 
-func isSkHeapType(t string) bool {
-	return t == "string" || t == "dict" || t == "any" || utils.IsArrayType(t)
-}
-
 func (p *Pipeline) processBlock(block *front.Block, irFn *IRFunction) {
 	p.pushScope()
 	for _, stmt := range block.Statements {
@@ -683,6 +703,8 @@ func (p *Pipeline) processNode(node front.Node, irFn *IRFunction) {
 		p.processFieldAccess(n, irFn)
 	case *front.ErrorInstance:
 		p.processErrorInstance(n, irFn)
+	case *front.ObjectInstance:
+		p.processObjectInstance(n, irFn)
 	case *front.TernaryExpr:
 		p.processTernary(n, irFn)
 	case *front.ReturnStmt:
@@ -704,10 +726,7 @@ func (p *Pipeline) processNode(node front.Node, irFn *IRFunction) {
 	case *front.CallRangeExpr:
 		p.processCallRange(n, irFn)
 	case *front.IncludeC:
-		irFn.Instructions = append(irFn.Instructions, IRInstruction{
-			Op:   OpInlineC,
-			Arg1: n.Code,
-		})
+		irFn.Instructions = append(irFn.Instructions, IRInstruction{Op: OpInlineC, Arg1: n.Code})
 	case *front.ArrayIndex:
 		p.processArrayIndex(n, irFn)
 	case *front.ArrayLength:
@@ -956,7 +975,20 @@ func (p *Pipeline) processContinue(irFn *IRFunction) {
 // ============================================================================
 
 func (p *Pipeline) processFieldAccess(fa *front.FieldAccess, irFn *IRFunction) IRValue {
-	// 1. Проверяем алиасы импортов
+	if fa.Object == "this" && p.currentObject != nil {
+		return p.emitObjectFieldGet(irFn.ReceiverParam, fa.Field, p.currentObject, irFn)
+	}
+	if od := p.objDecls[fa.Object]; od != nil {
+		return p.emitObjectFieldGet(fa.Object, fa.Field, od, irFn)
+	}
+	irObjName := p.resolveLocal(fa.Object)
+	if irFn.VarTypes != nil {
+		if t, ok := irFn.VarTypes[irObjName]; ok && t == "Object" {
+			if od := p.objDecls[p.objectOriginOf(fa.Object, irFn)]; od != nil {
+				return p.emitObjectFieldGet(irObjName, fa.Field, od, irFn)
+			}
+		}
+	}
 	for _, imp := range p.Program.Imports {
 		alias := imp.Alias
 		if alias == "" {
@@ -977,9 +1009,6 @@ func (p *Pipeline) processFieldAccess(fa *front.FieldAccess, irFn *IRFunction) I
 			return IRValue{Type: "int", Var: p.zeroOf("int", irFn)}
 		}
 	}
-
-	irObjName := p.resolveLocal(fa.Object)
-	// 2. Проверяем dict
 	if irFn.VarTypes != nil {
 		if objType, ok := irFn.VarTypes[irObjName]; ok && objType == "dict" {
 			return p.processDictAccess(irObjName, fa.Field, irFn)
@@ -990,8 +1019,6 @@ func (p *Pipeline) processFieldAccess(fa *front.FieldAccess, irFn *IRFunction) I
 			return p.processDictAccess(fa.Object, fa.Field, irFn)
 		}
 	}
-
-	// 3. Проверяем типы ошибок
 	fieldType := ""
 	if irFn.VarTypes != nil {
 		if objType, ok := irFn.VarTypes[irObjName]; ok {
@@ -1017,24 +1044,17 @@ func (p *Pipeline) processFieldAccess(fa *front.FieldAccess, irFn *IRFunction) I
 			}
 		}
 	}
-
 	if fieldType == "" {
 		errors.NewError("1549",
 			fmt.Sprintf("Cannot determine type of '%s'", fa.Object),
 			fa.GetLine(), fa.GetColumn(), irFn.File)
 		return IRValue{Type: "int", Var: p.zeroOf("int", irFn)}
 	}
-
 	result := p.newTemp()
 	irFn.Locals = append(irFn.Locals, IRLocal{Type: fieldType, Name: result})
 	irFn.Instructions = append(irFn.Instructions, IRInstruction{
-		Op:         OpFieldGet,
-		Result:     result,
-		Arg1:       irObjName,
-		Arg2:       fa.Field,
-		ReturnType: fieldType,
+		Op: OpFieldGet, Result: result, Arg1: irObjName, Arg2: fa.Field, ReturnType: fieldType,
 	})
-
 	return IRValue{Type: fieldType, Var: result}
 }
 
@@ -1374,6 +1394,27 @@ func (p *Pipeline) processThrow(throw *front.ThrowStmt, irFn *IRFunction) {
 // ============================================================================
 
 func (p *Pipeline) processUnary(unary *front.UnaryExpr, irFn *IRFunction) IRValue {
+	if unary.Op == "&" {
+		inner := p.processExpression(unary.Expr, irFn)
+		return IRValue{Type: inner.Type, Var: "&" + inner.Var}
+	}
+	if unary.Op == "*" {
+		if inner, ok := unary.Expr.(*front.UnaryExpr); ok && inner.Op == "&" {
+			return p.processExpression(inner.Expr, irFn)
+		}
+		inner := p.processExpression(unary.Expr, irFn)
+		base := inner.Type
+		if base == "" {
+			base = "int"
+		}
+		result := p.newTemp()
+		irFn.Locals = append(irFn.Locals, IRLocal{Type: base, Name: result})
+		irFn.VarTypes[result] = base
+		irFn.Instructions = append(irFn.Instructions, IRInstruction{
+			Op: OpDeref, Result: result, Arg1: inner.Var, ReturnType: base,
+		})
+		return IRValue{Type: base, Var: result}
+	}
 	if unary.Op == "!" {
 		exprType := p.getExprType(unary.Expr, irFn)
 		expr := p.processExpression(unary.Expr, irFn)
@@ -1381,41 +1422,27 @@ func (p *Pipeline) processUnary(unary *front.UnaryExpr, irFn *IRFunction) IRValu
 		irFn.Locals = append(irFn.Locals, IRLocal{Type: "bool", Name: result})
 		if exprType == "any" {
 			irFn.Instructions = append(irFn.Instructions, IRInstruction{
-				Op:         OpUnwrapAny,
-				Result:     result,
-				Arg1:       expr.Var,
-				ReturnType: "bool",
+				Op: OpUnwrapAny, Result: result, Arg1: expr.Var, ReturnType: "bool",
 			})
 			irFn.Instructions = append(irFn.Instructions, IRInstruction{
-				Op:         OpNot,
-				Result:     result,
-				Arg1:       result,
-				ReturnType: "bool",
+				Op: OpNot, Result: result, Arg1: result, ReturnType: "bool",
 			})
 		} else {
 			irFn.Instructions = append(irFn.Instructions, IRInstruction{
-				Op:         OpNot,
-				Result:     result,
-				Arg1:       expr.Var,
-				ReturnType: "bool",
+				Op: OpNot, Result: result, Arg1: expr.Var, ReturnType: "bool",
 			})
 		}
 		return IRValue{Type: "bool", Var: result}
 	}
-
 	if unary.Op == "NOT" {
 		expr := p.processExpression(unary.Expr, irFn)
 		result := p.newTemp()
 		irFn.Locals = append(irFn.Locals, IRLocal{Type: "int", Name: result})
 		irFn.Instructions = append(irFn.Instructions, IRInstruction{
-			Op:         OpBitNot,
-			Result:     result,
-			Arg1:       expr.Var,
-			ReturnType: "int",
+			Op: OpBitNot, Result: result, Arg1: expr.Var, ReturnType: "int",
 		})
 		return IRValue{Type: "int", Var: result}
 	}
-
 	if unary.Op == "-" {
 		exprType := p.getExprType(unary.Expr, irFn)
 		expr := p.processExpression(unary.Expr, irFn)
@@ -1423,10 +1450,7 @@ func (p *Pipeline) processUnary(unary *front.UnaryExpr, irFn *IRFunction) IRValu
 		if utils.IsUnionType(exprType) || exprType == "any" {
 			irFn.Locals = append(irFn.Locals, IRLocal{Type: "any", Name: result})
 			irFn.Instructions = append(irFn.Instructions, IRInstruction{
-				Op:         OpNeg,
-				Result:     result,
-				Arg1:       expr.Var,
-				ReturnType: "any",
+				Op: OpNeg, Result: result, Arg1: expr.Var, ReturnType: "any",
 			})
 			return IRValue{Type: "any", Var: result}
 		}
@@ -1436,24 +1460,17 @@ func (p *Pipeline) processUnary(unary *front.UnaryExpr, irFn *IRFunction) IRValu
 		}
 		irFn.Locals = append(irFn.Locals, IRLocal{Type: resultType, Name: result})
 		irFn.Instructions = append(irFn.Instructions, IRInstruction{
-			Op:         OpNeg,
-			Result:     result,
-			Arg1:       expr.Var,
-			ReturnType: resultType,
+			Op: OpNeg, Result: result, Arg1: expr.Var, ReturnType: resultType,
 		})
 		return IRValue{Type: resultType, Var: result}
 	}
-
 	if unary.Op == "$" {
 		exprType := p.getExprType(unary.Expr, irFn)
-		// Выражение вычисляется всегда — побочный эффект вызова сохраняется.
 		expr := p.processExpression(unary.Expr, irFn)
 		result := p.newTemp()
 		irFn.Locals = append(irFn.Locals, IRLocal{Type: "string", Name: result})
-
 		switch {
 		case exprType == "void" || exprType == "" || expr.Var == "":
-			// Значения нет (void-вызов, null-литерал) — строка "null".
 			irFn.Instructions = append(irFn.Instructions, IRInstruction{
 				Op: OpConstString, Result: result, Arg1: "null", ReturnType: "string",
 			})
@@ -1461,27 +1478,21 @@ func (p *Pipeline) processUnary(unary *front.UnaryExpr, irFn *IRFunction) IRValu
 			irFn.Instructions = append(irFn.Instructions, IRInstruction{
 				Op: OpAssign, Result: result, Arg1: expr.Var,
 			})
+		case exprType == "Object":
+			irFn.Instructions = append(irFn.Instructions, IRInstruction{
+				Op: OpCast, Result: result, Arg1: expr.Var, ReturnType: "string", SrcType: exprType,
+			})
 		case utils.IsArrayType(exprType):
 			irFn.Instructions = append(irFn.Instructions, IRInstruction{
-				Op:         OpCast,
-				Result:     result,
-				Arg1:       expr.Var,
-				ReturnType: "string",
-				SrcType:    exprType,
-				Metadata:   "array",
+				Op: OpCast, Result: result, Arg1: expr.Var, ReturnType: "string", SrcType: exprType, Metadata: "array",
 			})
 		default:
 			irFn.Instructions = append(irFn.Instructions, IRInstruction{
-				Op:         OpCast,
-				Result:     result,
-				Arg1:       expr.Var,
-				ReturnType: "string",
-				SrcType:    exprType,
+				Op: OpCast, Result: result, Arg1: expr.Var, ReturnType: "string", SrcType: exprType,
 			})
 		}
 		return IRValue{Type: "string", Var: result}
 	}
-
 	return IRValue{Type: "int", Var: p.zeroOf("int", irFn)}
 }
 
@@ -1508,6 +1519,36 @@ func (p *Pipeline) processVarDecl(decl *front.VarDecl, irFn *IRFunction) {
 			})
 			return
 		}
+	}
+
+	if decl.Type == "Object" {
+		irName := p.declareLocal(decl.Name)
+		irFn.Locals = append(irFn.Locals, IRLocal{Type: "Object", Name: irName})
+		irFn.VarTypes[irName] = "Object"
+		if p.TryDepth > 0 {
+			irFn.Instructions = append(irFn.Instructions, IRInstruction{
+				Op: OpTryRegister, Arg1: irName, Metadata: "4",
+			})
+		}
+		if decl.Expr != nil {
+			exprType := p.getExprType(decl.Expr, irFn)
+			if exprType == "void" {
+				irFn.Instructions = append(irFn.Instructions, IRInstruction{
+					Op: OpConstNull, Result: irName, ReturnType: "Object",
+				})
+				return
+			}
+			exprResult := p.processExpression(decl.Expr, irFn)
+			irFn.Instructions = append(irFn.Instructions, IRInstruction{
+				Op: OpAssign, Result: irName, Arg1: exprResult.Var,
+			})
+			irFn.ObjectOrigins[irName] = p.exprOrigin(decl.Expr, irFn)
+		} else {
+			irFn.Instructions = append(irFn.Instructions, IRInstruction{
+				Op: OpConstNull, Result: irName, ReturnType: "Object",
+			})
+		}
+		return
 	}
 
 	if utils.IsUnionType(decl.Type) {
@@ -1681,8 +1722,21 @@ func (p *Pipeline) processAssign(assign *front.Assign, irFn *IRFunction) {
 	if assign.Expr == nil {
 		return
 	}
-
 	if assign.Field != "" {
+		if assign.Name == "this" && p.currentObject != nil {
+			p.emitObjectFieldSet(irFn.ReceiverParam, assign.Field, assign, p.currentObject, irFn)
+			return
+		}
+		if od := p.objDecls[assign.Name]; od != nil {
+			p.emitObjectFieldSet(assign.Name, assign.Field, assign, od, irFn)
+			return
+		}
+		if vt := p.getVarType(assign.Name, irFn); vt == "Object" {
+			if od := p.objDecls[p.objectOriginOf(assign.Name, irFn)]; od != nil {
+				p.emitObjectFieldSet(assignName, assign.Field, assign, od, irFn)
+				return
+			}
+		}
 		varType := ""
 		if irFn.VarTypes != nil {
 			varType = irFn.VarTypes[assignName]
@@ -1695,30 +1749,23 @@ func (p *Pipeline) processAssign(assign *front.Assign, irFn *IRFunction) {
 			)
 			return
 		}
-
 		valType := p.getExprType(assign.Expr, irFn)
 		val := p.processExpression(assign.Expr, irFn)
 		valAny := p.wrapToAny(valType, val, irFn)
-
 		keyVar := p.newTemp()
 		irFn.Locals = append(irFn.Locals, IRLocal{Type: "string", Name: keyVar})
 		irFn.Instructions = append(irFn.Instructions, IRInstruction{
 			Op: OpConstString, Result: keyVar, Arg1: assign.Field, ReturnType: "string",
 		})
 		irFn.Instructions = append(irFn.Instructions, IRInstruction{
-			Op:   OpDictSet,
-			Arg1: assignName,
-			Arg2: keyVar,
-			Arg3: valAny.Var,
+			Op: OpDictSet, Arg1: assignName, Arg2: keyVar, Arg3: valAny.Var,
 		})
 		return
 	}
-
 	if assign.Op != "" && assign.Op != "=" {
 		p.processCompoundAssign(assign, irFn)
 		return
 	}
-
 	if assign.Index != nil {
 		if irFn.VarTypes != nil {
 			if varType, ok := irFn.VarTypes[assignName]; ok && varType == "dict" {
@@ -1726,12 +1773,8 @@ func (p *Pipeline) processAssign(assign *front.Assign, irFn *IRFunction) {
 				valType := p.getExprType(assign.Expr, irFn)
 				val := p.processExpression(assign.Expr, irFn)
 				valAny := p.wrapToAny(valType, val, irFn)
-
 				irFn.Instructions = append(irFn.Instructions, IRInstruction{
-					Op:   OpDictSet,
-					Arg1: assignName,
-					Arg2: key.Var,
-					Arg3: valAny.Var,
+					Op: OpDictSet, Arg1: assignName, Arg2: key.Var, Arg3: valAny.Var,
 				})
 				return
 			}
@@ -1739,12 +1782,10 @@ func (p *Pipeline) processAssign(assign *front.Assign, irFn *IRFunction) {
 		p.processArrayAssign(assign, irFn)
 		return
 	}
-
 	if irFn.VarTypes != nil {
 		if varType, ok := irFn.VarTypes[assignName]; ok && utils.IsUnionType(varType) {
 			exprType := p.getExprType(assign.Expr, irFn)
 			exprResult := p.processExpression(assign.Expr, irFn)
-
 			if exprType == "any" || utils.IsUnionType(exprType) {
 				irFn.Instructions = append(irFn.Instructions, IRInstruction{
 					Op: OpAssign, Result: assignName, Arg1: exprResult.Var,
@@ -1758,19 +1799,30 @@ func (p *Pipeline) processAssign(assign *front.Assign, irFn *IRFunction) {
 			return
 		}
 	}
-
 	exprType := p.getExprType(assign.Expr, irFn)
 	varType := p.getVarSkType(assignName, irFn)
-
+	if varType == "Object" {
+		if exprType == "void" {
+			irFn.Instructions = append(irFn.Instructions, IRInstruction{
+				Op: OpConstNull, Result: assignName, ReturnType: "Object",
+			})
+			delete(irFn.ObjectOrigins, assignName)
+			return
+		}
+		exprResult := p.processExpression(assign.Expr, irFn)
+		irFn.Instructions = append(irFn.Instructions, IRInstruction{
+			Op: OpAssign, Result: assignName, Arg1: exprResult.Var,
+		})
+		irFn.ObjectOrigins[assignName] = p.exprOrigin(assign.Expr, irFn)
+		return
+	}
 	if exprType == "void" {
 		irFn.Instructions = append(irFn.Instructions, IRInstruction{
 			Op: OpConstNull, Result: assignName, ReturnType: varType,
 		})
 		return
 	}
-
 	exprResult := p.processExpression(assign.Expr, irFn)
-
 	if varType == "any" {
 		if exprType == "any" || utils.IsUnionType(exprType) {
 			irFn.Instructions = append(irFn.Instructions, IRInstruction{
@@ -2456,6 +2508,8 @@ func (p *Pipeline) processExpression(expr front.Node, irFn *IRFunction) IRValue 
 		return p.processPostfixExpr(n, irFn)
 	case *front.DictLiteral:
 		return p.processDictLiteral(n, irFn)
+	case *front.ObjectInstance:
+		return p.processObjectInstance(n, irFn)
 	case *front.UnicodeLiteral:
 		result := p.newTemp()
 		irFn.Locals = append(irFn.Locals, IRLocal{Type: "char", Name: result})
@@ -2519,10 +2573,8 @@ func (p *Pipeline) processExpression(expr front.Node, irFn *IRFunction) IRValue 
 	case *front.ArrayAdd:
 		return p.processArrayAdd(n, irFn)
 	default:
-		p.crash(
-			fmt.Sprintf("processExpression: unhandled node %T", expr),
-			expr.GetLine(), expr.GetColumn(), irFn.File,
-		)
+		p.crash(fmt.Sprintf("processExpression: unhandled node %T", expr),
+			expr.GetLine(), expr.GetColumn(), irFn.File)
 		return IRValue{}
 	}
 }
@@ -2617,6 +2669,9 @@ func (p *Pipeline) processIdent(n *front.Ident, irFn *IRFunction) IRValue {
 		irFn.Locals = append(irFn.Locals, IRLocal{Type: "bool", Name: result})
 		irFn.Instructions = append(irFn.Instructions, NewConstBool(result, n.Name == "true"))
 		return IRValue{Type: "bool", Var: result}
+	}
+	if n.Name == "this" && p.currentObject != nil && irFn.ReceiverParam != "" {
+		return IRValue{Type: "Object", Var: irFn.ReceiverParam}
 	}
 	irName := p.resolveLocal(n.Name)
 	skType := irFn.VarTypes[irName]
@@ -2878,25 +2933,22 @@ func isUnderscoreIdent(node front.Node) bool {
 }
 
 func (p *Pipeline) processCall(call *front.CallExpr, irFn *IRFunction) {
+	if _, ok := p.tryProcessMethodCall(call, irFn); ok {
+		return
+	}
 	targetFunc := p.resolveFunction(call.Name, call.Receiver)
 	simpleName := call.Name
 	if strings.Contains(simpleName, ".") {
 		parts := strings.Split(simpleName, ".")
 		simpleName = parts[len(parts)-1]
 	}
-
 	if targetFunc != nil && targetFunc.IsAsync {
 		argsStr := p.collectAsyncArgs(call.Args, targetFunc.Params, irFn)
 		irFn.Instructions = append(irFn.Instructions, IRInstruction{
-			Op:       OpAwaitStart,
-			Arg1:     "",
-			Arg2:     p.cNameOf(targetFunc),
-			Arg3:     argsStr,
-			Metadata: targetFunc.ReturnType,
+			Op: OpAwaitStart, Arg1: "", Arg2: p.cNameOf(targetFunc), Arg3: argsStr, Metadata: targetFunc.ReturnType,
 		})
 		return
 	}
-
 	args := []string{}
 	if targetFunc != nil {
 		argIndex := 0
@@ -2905,10 +2957,7 @@ func (p *Pipeline) processCall(call *front.CallExpr, irFn *IRFunction) {
 				variadicArr := p.newTemp()
 				irFn.Locals = append(irFn.Locals, IRLocal{Type: "arr[any]", Name: variadicArr})
 				irFn.Instructions = append(irFn.Instructions, IRInstruction{
-					Op:         OpArrayNew,
-					Result:     variadicArr,
-					Metadata:   "any",
-					ReturnType: "arr[any]",
+					Op: OpArrayNew, Result: variadicArr, Metadata: "any", ReturnType: "arr[any]",
 				})
 				for argIndex < len(call.Args) {
 					argExpr := call.Args[argIndex]
@@ -2920,9 +2969,7 @@ func (p *Pipeline) processCall(call *front.CallExpr, irFn *IRFunction) {
 					argVal := p.processExpression(argExpr, irFn)
 					argAny := p.wrapToAny(argType, argVal, irFn)
 					irFn.Instructions = append(irFn.Instructions, IRInstruction{
-						Op:   OpArrayPush,
-						Arg1: variadicArr,
-						Arg2: argAny.Var,
+						Op: OpArrayPush, Arg1: variadicArr, Arg2: argAny.Var,
 					})
 				}
 				args = append(args, variadicArr)
@@ -2942,6 +2989,15 @@ func (p *Pipeline) processCall(call *front.CallExpr, irFn *IRFunction) {
 				args = append(args, p.zeroOf(param.Type, irFn))
 				continue
 			}
+			if param.IsRef {
+				if u, ok := argExpr.(*front.UnaryExpr); ok && u.Op == "&" {
+					inner := p.processExpression(u.Expr, irFn)
+					args = append(args, "&"+inner.Var)
+					continue
+				}
+				args = append(args, p.processExpression(argExpr, irFn).Var)
+				continue
+			}
 			args = append(args, p.prepareArg(argExpr, param.Type, irFn).Var)
 		}
 	} else {
@@ -2953,36 +3009,26 @@ func (p *Pipeline) processCall(call *front.CallExpr, irFn *IRFunction) {
 		}
 	}
 	argsStr := strings.Join(args, ", ")
-
-	// Определяем тип возврата
 	returnType := "int"
 	if targetFunc != nil {
 		returnType = targetFunc.ReturnType
 	}
-
-	// Если функция возвращает heap-значение, материализуем его во временную
-	// переменную — GC освободит после последнего использования (сразу после вызова).
 	result := ""
 	if isSkHeapType(returnType) {
 		result = p.newTemp()
 		irFn.Locals = append(irFn.Locals, IRLocal{Type: returnType, Name: result})
 	}
-
 	irFn.Instructions = append(irFn.Instructions, IRInstruction{
-		Op:         OpCall,
-		Result:     result,
-		Arg1:       p.callCName(targetFunc, call.Name),
-		Arg2:       argsStr,
-		ReturnType: returnType,
-		Line:       call.GetLine(),
-		Column:     call.GetColumn(),
-		File:       irFn.File,
+		Op: OpCall, Result: result, Arg1: p.callCName(targetFunc, call.Name), Arg2: argsStr,
+		ReturnType: returnType, Line: call.GetLine(), Column: call.GetColumn(), File: irFn.File,
 	})
 }
 
 func (p *Pipeline) processCallExpr(call *front.CallExpr, irFn *IRFunction) IRValue {
+	if v, ok := p.tryProcessMethodCall(call, irFn); ok {
+		return v
+	}
 	debug.Debug("DEBUG: call.Receiver=%q, imports=%d\n", call.Receiver, len(p.Program.Imports))
-
 	isModuleCall := false
 	if call.Receiver != "" {
 		if _, isVar := irFn.VarTypes[call.Receiver]; !isVar {
@@ -4008,7 +4054,22 @@ func (p *Pipeline) getExprType(expr front.Node, irFn *IRFunction) string {
 		return "dict"
 	case *front.ErrorInstance:
 		return n.TypeName
+	case *front.ObjectInstance:
+		return "Object"
 	case *front.FieldAccess:
+		if n.Object == "this" && p.currentObject != nil {
+			return p.objectFieldType(p.currentObject, n.Field)
+		}
+		if od := p.objDecls[n.Object]; od != nil {
+			return p.objectFieldType(od, n.Field)
+		}
+		if t, ok := irFn.VarTypes[p.resolveLocal(n.Object)]; ok && t == "Object" {
+			if od := p.objDecls[p.objectOriginOf(n.Object, irFn)]; od != nil {
+				return p.objectFieldType(od, n.Field)
+			}
+			return ""
+		}
+
 		// 1. Проверяем алиасы импортов (m.PI → math_PI)
 		for _, imp := range p.Program.Imports {
 			alias := imp.Alias
@@ -4066,6 +4127,9 @@ func (p *Pipeline) getExprType(expr front.Node, irFn *IRFunction) string {
 		// 4. Ничего не нашли
 		return ""
 	case *front.Ident:
+		if n.Name == "this" && p.currentObject != nil {
+			return "Object"
+		}
 		if n.Name == "true" || n.Name == "false" {
 			return "bool"
 		}
@@ -4136,6 +4200,12 @@ func (p *Pipeline) getExprType(expr front.Node, irFn *IRFunction) string {
 		}
 		return p.getExprType(n.Expr, irFn)
 	case *front.UnaryExpr:
+		if n.Op == "&" || n.Op == "*" {
+			if inner, ok := n.Expr.(*front.UnaryExpr); ok && inner.Op == "&" && n.Op == "*" {
+				return p.getExprType(inner.Expr, irFn)
+			}
+			return p.getExprType(n.Expr, irFn)
+		}
 		if n.Op == "$" {
 			return "string"
 		}
@@ -4144,6 +4214,31 @@ func (p *Pipeline) getExprType(expr front.Node, irFn *IRFunction) string {
 		}
 		return p.getExprType(n.Expr, irFn)
 	case *front.CallExpr:
+		if recv := n.Receiver; recv != "" && !strings.Contains(n.Name, ".") {
+			objectName := ""
+			switch recv {
+			case "this", "self":
+				if p.currentObject != nil {
+					objectName = p.currentObject.Name
+				}
+			default:
+				if p.objDecls[recv] != nil {
+					objectName = recv
+				} else if p.getVarType(recv, irFn) == "Object" {
+					objectName = p.objectOriginOf(recv, irFn)
+				}
+			}
+			if objectName != "" {
+				self := recv == "self"
+				className := ""
+				if self && p.currentClass != nil {
+					className = p.currentClass.Name
+				}
+				if mf := p.findMethodFunc(objectName, n.Name, self, className); mf != nil {
+					return mf.ReturnType
+				}
+			}
+		}
 		simpleName := n.Name
 		if strings.Contains(simpleName, ".") {
 			parts := strings.Split(simpleName, ".")
@@ -4272,7 +4367,7 @@ func (p *Pipeline) resolveLocal(name string) string {
 // cNameForFunc — имя C-функции для вызова.
 //
 //  1. Функция из IncludeC (реальный C) — имя не меняем.
-//  2. Skorpion-функция (своя или импортированная) — naming.CFunctionName.
+//  2. Weesk-функция (своя или импортированная) — naming.CFunctionName.
 //  3. Неизвестное имя — тоже naming.CFunctionName: определение и вызов
 //     обязаны получить одинаковый результат.
 func (p *Pipeline) cNameForFunc(name string) string {
@@ -4581,7 +4676,7 @@ func (p *Pipeline) crash(msg string, line, col int, file string) {
 }
 
 // ============================================================================
-// Владение: C-функции и Skorpion-функции.
+// Владение: C-функции и Weesk-функции.
 // Лексер C — cscan.go, анализ выражений/локальных — cownership.go.
 // Здесь только связка с IR.
 // ============================================================================
@@ -4666,7 +4761,7 @@ func (p *Pipeline) resolveSkOwnership() {
 	}
 }
 
-// skReturnTypeToC — Skorpion-тип возвращаемого значения в C-тип.
+// skReturnTypeToC — Weesk-тип возвращаемого значения в C-тип.
 // Пустая строка = не heap. Сохранена без изменений.
 func skReturnTypeToC(t string) string {
 	if utils.IsArrayType(t) {
@@ -4767,4 +4862,501 @@ func (p *Pipeline) findInImport(imp *front.Import, name string) *front.Function 
 		}
 	}
 	return nil
+}
+
+func (p *Pipeline) processObjectDecl(od *front.ObjectDecl) {
+	if od == nil {
+		return
+	}
+	p.objDecls[od.Name] = od
+	irOd := IRObjectDecl{
+		Name:     od.Name,
+		Module:   od.Module,
+		IsExport: od.IsExport,
+		Fields:   []IRObjectField{},
+		Classes:  od.Classes,
+		Errors:   od.Errors,
+	}
+	for _, f := range od.Fields {
+		if f == nil {
+			continue
+		}
+		irOd.Fields = append(irOd.Fields, IRObjectField{Name: f.Name, Type: f.Type, IsConst: f.IsConst})
+	}
+	for _, cn := range od.Classes {
+		cd := p.classDecls[cn]
+		if cd == nil {
+			continue
+		}
+		for _, m := range cd.Methods {
+			if m == nil {
+				continue
+			}
+			cname := p.methodCName(od.Module, od.Name, cd.Name, m.Name)
+			p.classMethodCName[od.Name+"."+cd.Name+"."+m.Name] = cname
+			if _, exists := p.objectMethodCName[od.Name+"."+m.Name]; !exists {
+				p.objectMethodCName[od.Name+"."+m.Name] = cname
+			}
+		}
+	}
+	p.buildObjectInit(od, &irOd)
+	p.IR.ObjectDecls = append(p.IR.ObjectDecls, irOd)
+	p.IR.Globals = append(p.IR.Globals, IRGlobal{
+		Name:             od.Name,
+		Type:             "Object",
+		ObjectName:       od.Name,
+		Value:            IRGlobalInit{Kind: GlobalObject, StrVal: od.Name},
+		IsConst:          false,
+		NeedsRuntimeInit: true,
+	})
+}
+
+func (p *Pipeline) methodCName(module, objectName, className, methodName string) string {
+	return utils.CFunctionNameHashed(module, objectName+"$"+className+"$"+methodName)
+}
+
+func (p *Pipeline) buildObjectInit(od *front.ObjectDecl, irOd *IRObjectDecl) {
+	savedFunc, savedName, savedTemp := p.currentFunc, p.currentFuncName, p.TempCounter
+	savedObj, savedClass := p.currentObject, p.currentClass
+	savedStack := p.scopeStack
+	p.currentFunc = nil
+	p.currentFuncName = "__obj_init_" + od.Name
+	p.TempCounter = 0
+	p.currentObject = od
+	p.currentClass = nil
+	p.scopeStack = []map[string]string{make(map[string]string)}
+
+	tmpFn := &IRFunction{
+		Name:           "__obj_init_" + od.Name,
+		ReturnType:     "Object",
+		VarTypes:       make(map[string]string),
+		ArrayElemTypes: make(map[string]string),
+		DictKeyTypes:   make(map[string]map[string]string),
+		ObjectOrigins:  make(map[string]string),
+		RefVars:        make(map[string]bool),
+	}
+	box := p.newTemp()
+	tmpFn.Locals = append(tmpFn.Locals, IRLocal{Type: "Object", Name: box})
+	tmpFn.VarTypes[box] = "Object"
+	tmpFn.ObjectOrigins[box] = od.Name
+	tmpFn.Instructions = append(tmpFn.Instructions, IRInstruction{
+		Op: OpObjectNew, Result: box, Arg1: "", Metadata: od.Name, ReturnType: "Object",
+	})
+	for _, f := range od.Fields {
+		if f == nil || f.DefaultValue == nil {
+			continue
+		}
+		dv := p.processExpression(f.DefaultValue, tmpFn)
+		tmpFn.Instructions = append(tmpFn.Instructions, IRInstruction{
+			Op: OpObjectSet, Arg1: box, Arg2: f.Name, Arg3: dv.Var, Metadata: od.Name,
+		})
+	}
+	tmpFn.Instructions = append(tmpFn.Instructions, IRInstruction{Op: OpRet, Arg1: box})
+
+	irOd.Init = tmpFn.Instructions
+	irOd.Locals = tmpFn.Locals
+
+	p.currentFunc, p.currentFuncName, p.TempCounter = savedFunc, savedName, savedTemp
+	p.currentObject, p.currentClass = savedObj, savedClass
+	p.scopeStack = savedStack
+}
+
+func (p *Pipeline) processObjectMethods() {
+	for _, od := range p.Program.Objects {
+		if od == nil {
+			continue
+		}
+		for _, cn := range od.Classes {
+			cd := p.classDecls[cn]
+			if cd == nil {
+				continue
+			}
+			for _, m := range cd.Methods {
+				if m == nil {
+					continue
+				}
+				p.currentObject = od
+				p.currentClass = cd
+				p.processMethod(od, cd, m)
+				p.currentObject = nil
+				p.currentClass = nil
+			}
+		}
+	}
+}
+
+func (p *Pipeline) processMethod(od *front.ObjectDecl, cd *front.ClassDecl, fn *front.Function) {
+	cname := p.classMethodCName[od.Name+"."+cd.Name+"."+fn.Name]
+	p.TempCounter = 0
+	p.currentFuncName = fn.Name
+	p.currentFunc = fn
+	p.currentModule = od.Module
+
+	if p.IR.FunctionTable == nil {
+		p.IR.FunctionTable = make(map[string]*IRFunctionInfo)
+	}
+	p.IR.FunctionTable[cname] = &IRFunctionInfo{
+		CName: cname, Name: fn.Name, Module: od.Module, File: fn.File, Line: fn.GetNameLine(),
+	}
+
+	irFn := IRFunction{
+		Name:           fn.Name,
+		CName:          cname,
+		ReturnType:     fn.ReturnType,
+		IsExport:       false,
+		IsAsync:        fn.IsAsync,
+		File:           fn.File,
+		Params:         []IRParam{},
+		Locals:         []IRLocal{},
+		ArrayElemTypes: make(map[string]string),
+		VarTypes:       make(map[string]string),
+		DictKeyTypes:   make(map[string]map[string]string),
+		ObjectOrigins:  make(map[string]string),
+		RefVars:        make(map[string]bool),
+		ReceiverObject: od.Name,
+		ReceiverClass:  cd.Name,
+	}
+
+	thisName := "__this"
+	irFn.ReceiverParam = thisName
+	irFn.Params = append(irFn.Params, IRParam{Name: thisName, Type: "Object", IsThis: true})
+	irFn.VarTypes[thisName] = "Object"
+	irFn.ObjectOrigins[thisName] = od.Name
+
+	for _, param := range fn.Params {
+		paramType := param.Type
+		if param.IsVariadic {
+			paramType = "arr[any]"
+		}
+		irFn.Params = append(irFn.Params, IRParam{Name: param.Name, Type: paramType, IsRef: param.IsRef})
+		irFn.VarTypes[param.Name] = paramType
+		if param.IsRef {
+			irFn.RefVars[param.Name] = true
+		}
+		if utils.IsArrayType(paramType) {
+			elemType := utils.ParseArrayElemType(paramType)
+			if elemType == "" {
+				elemType = "any"
+			}
+			irFn.ArrayElemTypes[param.Name] = elemType
+		}
+	}
+
+	p.TryFrames = []string{}
+	p.TryDepth = 0
+	p.LoopStack = []LoopLabels{}
+	p.scopeStack = []map[string]string{make(map[string]string)}
+	for _, param := range irFn.Params {
+		p.scopeStack[0][param.Name] = param.Name
+	}
+
+	if fn.Body != nil {
+		p.processBlock(fn.Body, &irFn)
+	}
+
+	seen := make(map[string]bool, len(irFn.Locals))
+	unique := make([]IRLocal, 0, len(irFn.Locals))
+	for _, loc := range irFn.Locals {
+		if !seen[loc.Name] {
+			seen[loc.Name] = true
+			unique = append(unique, loc)
+		}
+	}
+	irFn.Locals = unique
+
+	var deferCalls []IRInstruction
+	for _, ins := range irFn.Instructions {
+		if ins.Op == OpDefer {
+			deferCalls = append(deferCalls, ins)
+		}
+	}
+	irFn.DeferCalls = deferCalls
+
+	if fn.ReturnType == "void" {
+		if len(irFn.Instructions) == 0 || irFn.Instructions[len(irFn.Instructions)-1].Op != OpRet {
+			for i := len(p.TryFrames) - 1; i >= 0; i-- {
+				irFn.Instructions = append(irFn.Instructions, IRInstruction{Op: OpTryPop, Arg1: p.TryFrames[i]})
+			}
+			irFn.Instructions = append(irFn.Instructions, IRInstruction{Op: OpRet})
+		}
+	} else if len(irFn.Instructions) == 0 {
+		irFn.Instructions = append(irFn.Instructions, IRInstruction{Op: OpRet})
+	}
+
+	irFn.ReturnsOwned = p.computeReturnsOwned(&irFn)
+	p.IR.Functions = append(p.IR.Functions, irFn)
+}
+
+func (p *Pipeline) processObjectInstance(inst *front.ObjectInstance, irFn *IRFunction) IRValue {
+	result := p.newTemp()
+	irFn.Locals = append(irFn.Locals, IRLocal{Type: "Object", Name: result})
+	irFn.VarTypes[result] = "Object"
+	irFn.ObjectOrigins[result] = inst.ObjectName
+	irFn.Instructions = append(irFn.Instructions, IRInstruction{
+		Op: OpObjectNew, Result: result, Arg1: inst.ObjectName, Metadata: inst.ObjectName, ReturnType: "Object",
+	})
+	for fieldName, value := range inst.Fields {
+		val := p.processExpression(value, irFn)
+		irFn.Instructions = append(irFn.Instructions, IRInstruction{
+			Op: OpObjectSet, Arg1: result, Arg2: fieldName, Arg3: val.Var, Metadata: inst.ObjectName,
+		})
+	}
+	return IRValue{Type: "Object", Var: result}
+}
+
+func (p *Pipeline) objectFieldType(od *front.ObjectDecl, name string) string {
+	if od == nil {
+		return ""
+	}
+	for _, f := range od.Fields {
+		if f != nil && f.Name == name {
+			return f.Type
+		}
+	}
+	return ""
+}
+
+func (p *Pipeline) emitObjectFieldGet(objVar, field string, od *front.ObjectDecl, irFn *IRFunction) IRValue {
+	ftype := p.objectFieldType(od, field)
+	if ftype == "" {
+		ftype = "int"
+	}
+	result := p.newTemp()
+	irFn.Locals = append(irFn.Locals, IRLocal{Type: ftype, Name: result})
+	irFn.VarTypes[result] = ftype
+	irFn.Instructions = append(irFn.Instructions, IRInstruction{
+		Op: OpObjectGet, Result: result, Arg1: objVar, Arg2: field, ReturnType: ftype, Metadata: od.Name,
+	})
+	return IRValue{Type: ftype, Var: result}
+}
+
+func (p *Pipeline) emitObjectFieldSet(objVar, field string, assign *front.Assign, od *front.ObjectDecl, irFn *IRFunction) {
+	var val IRValue
+	if assign.Op != "" && assign.Op != "=" {
+		ftype := p.objectFieldType(od, field)
+		if ftype == "" {
+			ftype = "int"
+		}
+		cur := p.newTemp()
+		irFn.Locals = append(irFn.Locals, IRLocal{Type: ftype, Name: cur})
+		irFn.Instructions = append(irFn.Instructions, IRInstruction{
+			Op: OpObjectGet, Result: cur, Arg1: objVar, Arg2: field, ReturnType: ftype, Metadata: od.Name,
+		})
+		rhs := p.processExpression(assign.Expr, irFn)
+		res := p.newTemp()
+		irFn.Locals = append(irFn.Locals, IRLocal{Type: ftype, Name: res})
+		irFn.Instructions = append(irFn.Instructions, IRInstruction{
+			Op: arithOpcode(strings.TrimSuffix(assign.Op, "=")), Result: res, Arg1: cur, Arg2: rhs.Var, ReturnType: ftype,
+		})
+		val = IRValue{Type: ftype, Var: res}
+	} else {
+		val = p.processExpression(assign.Expr, irFn)
+	}
+	irFn.Instructions = append(irFn.Instructions, IRInstruction{
+		Op: OpObjectSet, Arg1: objVar, Arg2: field, Arg3: val.Var, Metadata: od.Name,
+	})
+}
+
+func (p *Pipeline) getVarType(name string, irFn *IRFunction) string {
+	irName := p.resolveLocal(name)
+	if irFn.VarTypes != nil {
+		if t, ok := irFn.VarTypes[irName]; ok {
+			return t
+		}
+	}
+	for _, g := range p.IR.Globals {
+		if g.Name == name {
+			return g.Type
+		}
+	}
+	return ""
+}
+
+func (p *Pipeline) objectOriginOf(name string, irFn *IRFunction) string {
+	irName := p.resolveLocal(name)
+	if irFn.ObjectOrigins != nil {
+		if o, ok := irFn.ObjectOrigins[irName]; ok {
+			return o
+		}
+	}
+	return ""
+}
+
+func (p *Pipeline) exprOrigin(expr front.Node, irFn *IRFunction) string {
+	switch e := expr.(type) {
+	case *front.ObjectInstance:
+		return e.ObjectName
+	case *front.Ident:
+		if p.objDecls[e.Name] != nil {
+			return e.Name
+		}
+		if p.getVarType(e.Name, irFn) == "Object" {
+			return p.objectOriginOf(e.Name, irFn)
+		}
+	}
+	return ""
+}
+
+func (p *Pipeline) findMethodFunc(objectName, methodName string, self bool, className string) *front.Function {
+	od := p.objDecls[objectName]
+	if od == nil {
+		return nil
+	}
+	if self {
+		cd := p.classDecls[className]
+		if cd == nil {
+			return nil
+		}
+		for _, m := range cd.Methods {
+			if m != nil && m.Name == methodName {
+				return m
+			}
+		}
+		return nil
+	}
+	for _, cn := range od.Classes {
+		cd := p.classDecls[cn]
+		if cd == nil {
+			continue
+		}
+		for _, m := range cd.Methods {
+			if m != nil && m.Name == methodName {
+				return m
+			}
+		}
+	}
+	return nil
+}
+
+func (p *Pipeline) buildMethodArgs(call *front.CallExpr, methodFn *front.Function, receiverVar string, irFn *IRFunction) []string {
+	args := []string{receiverVar}
+	if methodFn == nil {
+		for _, a := range call.Args {
+			if isUnderscoreIdent(a) {
+				continue
+			}
+			args = append(args, p.processExpression(a, irFn).Var)
+		}
+		return args
+	}
+	argIndex := 0
+	for _, param := range methodFn.Params {
+		if param.IsVariadic {
+			variadicArr := p.newTemp()
+			irFn.Locals = append(irFn.Locals, IRLocal{Type: "arr[any]", Name: variadicArr})
+			irFn.Instructions = append(irFn.Instructions, IRInstruction{
+				Op: OpArrayNew, Result: variadicArr, Metadata: "any", ReturnType: "arr[any]",
+			})
+			for argIndex < len(call.Args) {
+				argExpr := call.Args[argIndex]
+				argIndex++
+				if isUnderscoreIdent(argExpr) {
+					continue
+				}
+				argType := p.getExprType(argExpr, irFn)
+				argVal := p.processExpression(argExpr, irFn)
+				argAny := p.wrapToAny(argType, argVal, irFn)
+				irFn.Instructions = append(irFn.Instructions, IRInstruction{
+					Op: OpArrayPush, Arg1: variadicArr, Arg2: argAny.Var,
+				})
+			}
+			args = append(args, variadicArr)
+			break
+		}
+		var argExpr front.Node
+		if argIndex < len(call.Args) {
+			argExpr = call.Args[argIndex]
+			argIndex++
+			if isUnderscoreIdent(argExpr) {
+				argExpr = param.DefaultValue
+			}
+		} else {
+			argExpr = param.DefaultValue
+		}
+		if argExpr == nil {
+			args = append(args, p.zeroOf(param.Type, irFn))
+			continue
+		}
+		if param.IsRef {
+			if u, ok := argExpr.(*front.UnaryExpr); ok && u.Op == "&" {
+				inner := p.processExpression(u.Expr, irFn)
+				args = append(args, "&"+inner.Var)
+				continue
+			}
+			args = append(args, p.processExpression(argExpr, irFn).Var)
+			continue
+		}
+		args = append(args, p.prepareArg(argExpr, param.Type, irFn).Var)
+	}
+	return args
+}
+
+func (p *Pipeline) tryProcessMethodCall(call *front.CallExpr, irFn *IRFunction) (IRValue, bool) {
+	recv := call.Receiver
+	if recv == "" || strings.Contains(call.Name, ".") {
+		return IRValue{}, false
+	}
+	var objectName, className, receiverVar string
+	self := false
+	switch recv {
+	case "self":
+		if p.currentObject == nil || p.currentClass == nil {
+			return IRValue{}, false
+		}
+		objectName = p.currentObject.Name
+		className = p.currentClass.Name
+		receiverVar = irFn.ReceiverParam
+		self = true
+	case "this":
+		if p.currentObject == nil {
+			return IRValue{}, false
+		}
+		objectName = p.currentObject.Name
+		receiverVar = irFn.ReceiverParam
+	default:
+		if od := p.objDecls[recv]; od != nil {
+			objectName = od.Name
+			receiverVar = recv
+		} else if p.getVarType(recv, irFn) == "Object" {
+			origin := p.objectOriginOf(recv, irFn)
+			if origin == "" {
+				return IRValue{}, false
+			}
+			objectName = origin
+			receiverVar = p.resolveLocal(recv)
+		} else {
+			return IRValue{}, false
+		}
+	}
+	var cname string
+	if self {
+		cname = p.classMethodCName[objectName+"."+className+"."+call.Name]
+	} else {
+		cname = p.objectMethodCName[objectName+"."+call.Name]
+	}
+	if cname == "" {
+		return IRValue{}, false
+	}
+	methodFn := p.findMethodFunc(objectName, call.Name, self, className)
+	args := p.buildMethodArgs(call, methodFn, receiverVar, irFn)
+	retType := "void"
+	if methodFn != nil {
+		retType = methodFn.ReturnType
+	}
+	argsStr := strings.Join(args, ", ")
+	if retType == "void" {
+		irFn.Instructions = append(irFn.Instructions, IRInstruction{
+			Op: OpCall, Arg1: cname, Arg2: argsStr, ReturnType: "void",
+			Line: call.GetLine(), Column: call.GetColumn(), File: irFn.File,
+		})
+		return IRValue{Type: "void", Var: ""}, true
+	}
+	result := p.newTemp()
+	irFn.Locals = append(irFn.Locals, IRLocal{Type: retType, Name: result})
+	irFn.VarTypes[result] = retType
+	irFn.Instructions = append(irFn.Instructions, IRInstruction{
+		Op: OpCall, Result: result, Arg1: cname, Arg2: argsStr, ReturnType: retType,
+		Line: call.GetLine(), Column: call.GetColumn(), File: irFn.File,
+	})
+	return IRValue{Type: retType, Var: result}, true
 }

@@ -3,8 +3,8 @@ package front
 import (
 	"fmt"
 	"os"
-	"skrp/res/errors"
 	"strings"
+	"weesk/res/errors"
 )
 
 type Config struct {

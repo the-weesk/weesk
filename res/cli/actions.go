@@ -2,8 +2,8 @@ package cli
 
 import (
 	"fmt"
-	"skrp/res/debug"
 	"strings"
+	"weesk/res/debug"
 )
 
 // handleProfileMutation — общая часть HandleAddProfile / HandleEditProfile.

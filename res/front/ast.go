@@ -5,47 +5,51 @@ import "strings"
 type NodeType string
 
 const (
-	NODE_PROGRAM        NodeType = "Program"
-	NODE_FUNCTION       NodeType = "Function"
-	NODE_VAR_DECL       NodeType = "VarDecl"
-	NODE_ASSIGN         NodeType = "Assign"
-	NODE_BINARY         NodeType = "Binary"
-	NODE_UNARY          NodeType = "Unary"
-	NODE_CALL           NodeType = "Call"
-	NODE_RETURN         NodeType = "Return"
-	NODE_BLOCK          NodeType = "Block"
-	NODE_IDENT          NodeType = "Ident"
-	NODE_NUMBER         NodeType = "Number"
-	NODE_STRING         NodeType = "String"
-	NODE_IF             NodeType = "If"
-	NODE_ELSIF          NodeType = "Elsif"
-	NODE_CASE           NodeType = "Case"
-	NODE_CASE_BRANCH    NodeType = "CaseBranch"
-	NODE_WHILE          NodeType = "While"
-	NODE_FOR            NodeType = "For"
-	NODE_TYPEOF         NodeType = "TypeOf"
-	NODE_ARRAY_LITERAL  NodeType = "ArrayLiteral"
-	NODE_ARRAY_INDEX    NodeType = "ArrayIndex"
-	NODE_ARRAY_LENGTH   NodeType = "ArrayLength"
-	NODE_ARRAY_ADD      NodeType = "ArrayAdd"
-	NODE_IMPORT         NodeType = "Import"
-	NODE_INCLUDE_C      NodeType = "IncludeC"
-	NODE_RANGE          NodeType = "Range"
-	NODE_CALL_RANGE     NodeType = "CallRange"
-	NODE_TERNARY        NodeType = "Ternary"
-	NODE_ERROR_DECL     NodeType = "ErrorDecl"
-	NODE_ERROR_FIELD    NodeType = "ErrorField"
-	NODE_ERROR_INSTANCE NodeType = "ErrorInstance"
-	NODE_THROW          NodeType = "Throw"
-	NODE_BREAK          NodeType = "Break"
-	NODE_CONTINUE       NodeType = "Continue"
-	NODE_DO_WHILE       NodeType = "DoWhile"
-	NODE_FIELD_ACCESS   NodeType = "FieldAccess"
-	NODE_TRY            NodeType = "Try"
-	NODE_CATCH          NodeType = "Catch"
-	NODE_AWAIT_EXPR     NodeType = "AwaitExpr"
-	NODE_NOT_READY      NodeType = "NotReady"
-	NODE_DEFER          NodeType = "Defer"
+	NODE_PROGRAM         NodeType = "Program"
+	NODE_FUNCTION        NodeType = "Function"
+	NODE_VAR_DECL        NodeType = "VarDecl"
+	NODE_ASSIGN          NodeType = "Assign"
+	NODE_BINARY          NodeType = "Binary"
+	NODE_UNARY           NodeType = "Unary"
+	NODE_CALL            NodeType = "Call"
+	NODE_RETURN          NodeType = "Return"
+	NODE_BLOCK           NodeType = "Block"
+	NODE_IDENT           NodeType = "Ident"
+	NODE_NUMBER          NodeType = "Number"
+	NODE_STRING          NodeType = "String"
+	NODE_IF              NodeType = "If"
+	NODE_ELSIF           NodeType = "Elsif"
+	NODE_CASE            NodeType = "Case"
+	NODE_CASE_BRANCH     NodeType = "CaseBranch"
+	NODE_WHILE           NodeType = "While"
+	NODE_FOR             NodeType = "For"
+	NODE_TYPEOF          NodeType = "TypeOf"
+	NODE_ARRAY_LITERAL   NodeType = "ArrayLiteral"
+	NODE_ARRAY_INDEX     NodeType = "ArrayIndex"
+	NODE_ARRAY_LENGTH    NodeType = "ArrayLength"
+	NODE_ARRAY_ADD       NodeType = "ArrayAdd"
+	NODE_IMPORT          NodeType = "Import"
+	NODE_INCLUDE_C       NodeType = "IncludeC"
+	NODE_RANGE           NodeType = "Range"
+	NODE_CALL_RANGE      NodeType = "CallRange"
+	NODE_TERNARY         NodeType = "Ternary"
+	NODE_ERROR_DECL      NodeType = "ErrorDecl"
+	NODE_ERROR_FIELD     NodeType = "ErrorField"
+	NODE_ERROR_INSTANCE  NodeType = "ErrorInstance"
+	NODE_THROW           NodeType = "Throw"
+	NODE_BREAK           NodeType = "Break"
+	NODE_CONTINUE        NodeType = "Continue"
+	NODE_DO_WHILE        NodeType = "DoWhile"
+	NODE_FIELD_ACCESS    NodeType = "FieldAccess"
+	NODE_TRY             NodeType = "Try"
+	NODE_CATCH           NodeType = "Catch"
+	NODE_AWAIT_EXPR      NodeType = "AwaitExpr"
+	NODE_NOT_READY       NodeType = "NotReady"
+	NODE_DEFER           NodeType = "Defer"
+	NODE_OBJECT_DECL     NodeType = "ObjectDecl"
+	NODE_OBJECT_FIELD    NodeType = "ObjectField"
+	NODE_CLASS_DECL      NodeType = "ClassDecl"
+	NODE_OBJECT_INSTANCE NodeType = "ObjectInstance"
 )
 
 type Node interface {
@@ -83,6 +87,8 @@ type Program struct {
 	GlobalVars     []*VarDecl
 	AllFunctions   []*Function
 	GlobalIncludeC []string
+	Objects        []*ObjectDecl
+	Classes        []*ClassDecl
 }
 
 func (p *Program) GetType() NodeType { return NODE_PROGRAM }
@@ -119,6 +125,7 @@ type Function struct {
 	Module        string
 	Deprecated    bool
 	DeprecatedTip string
+	ClassName     string
 }
 
 type AwaitExpr struct {
@@ -155,6 +162,7 @@ type Param struct {
 	CurrentType  string
 	DefaultValue Node
 	IsVariadic   bool
+	IsRef        bool
 }
 
 func (p *Param) GetType() NodeType { return "Param" }
@@ -282,14 +290,15 @@ func (d *DictIndex) GetType() NodeType { return "DictIndex" }
 
 type VarDecl struct {
 	Position
-	Name        string
-	Type        string
-	CurrentType string
-	ElemType    string
-	Expr        Node
-	IsArray     bool
-	IsConst     bool
-	IsExport    bool
+	Name          string
+	Type          string
+	CurrentType   string
+	CurrentObject string
+	ElemType      string
+	Expr          Node
+	IsArray       bool
+	IsConst       bool
+	IsExport      bool
 }
 
 func (v *VarDecl) GetType() NodeType     { return NODE_VAR_DECL }
@@ -688,3 +697,66 @@ type PostfixExpr struct {
 }
 
 func (p *PostfixExpr) GetType() NodeType { return "Postfix" }
+
+// ============================================================================
+// True-OOP: Object / Class
+// ============================================================================
+
+// ObjectDecl — объявление готового объекта: object Name include { ... }.
+// Name — имя объекта (НЕ тип). Тип всех объектов — Object.
+type ObjectDecl struct {
+	Position
+	NamePos  Position
+	Name     string
+	IsExport bool
+	Module   string
+	File     string
+	Fields   []*ObjectField // поля и константы (порядок объявления)
+	Classes  []string       // подключённые классы (порядок = приоритет, первый выигрывает)
+	Errors   []string       // err-whitelist: какие ошибки классы объекта могут кидать
+}
+
+func (o *ObjectDecl) GetType() NodeType  { return NODE_OBJECT_DECL }
+func (o *ObjectDecl) GetNameLine() int   { return o.NamePos.Line }
+func (o *ObjectDecl) GetNameColumn() int { return o.NamePos.Column }
+
+// ObjectField — поле объекта:
+//
+//	type fname
+//	type fname = value
+//	const type CNAME = value
+type ObjectField struct {
+	Position
+	Name         string
+	Type         string
+	DefaultValue Node
+	IsConst      bool
+}
+
+func (f *ObjectField) GetType() NodeType { return NODE_OBJECT_FIELD }
+
+// ClassDecl — класс: набор методов, подключаемых к объекту. Всегда приватный.
+// Один класс может быть подключён к нескольким объектам.
+type ClassDecl struct {
+	Position
+	NamePos Position
+	Name    string
+	Module  string
+	File    string
+	Methods []*Function
+}
+
+func (c *ClassDecl) GetType() NodeType  { return NODE_CLASS_DECL }
+func (c *ClassDecl) GetNameLine() int   { return c.NamePos.Line }
+func (c *ClassDecl) GetNameColumn() int { return c.NamePos.Column }
+
+// ObjectInstance — копия объекта: A{} / A{field: value, ...}.
+// Оверрайды перезаписывают дефолты; any/T<...> без дефолта обязательны в {}.
+type ObjectInstance struct {
+	Position
+	ObjectName string
+	Fields     map[string]Node
+}
+
+func (o *ObjectInstance) GetType() NodeType     { return NODE_OBJECT_INSTANCE }
+func (o *ObjectInstance) GetTypeString() string { return "Object" }

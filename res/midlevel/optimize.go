@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"skrp/res/front"
+	"weesk/res/front"
 )
 
 type Optimizer struct {
@@ -22,6 +22,17 @@ func (o *Optimizer) Optimize() *front.Program {
 
 		for _, fn := range o.Program.Functions {
 			if fn.Body != nil {
+				fn.Body = o.optimizeBlock(fn.Body)
+				o.removeUnusedVariables(fn)
+			}
+		}
+		// True-OOP: методы классов не входят в Program.Functions —
+		// оптимизируем их отдельно.
+		for _, cd := range o.Program.Classes {
+			for _, fn := range cd.Methods {
+				if fn == nil || fn.Body == nil {
+					continue
+				}
 				fn.Body = o.optimizeBlock(fn.Body)
 				o.removeUnusedVariables(fn)
 			}
@@ -124,6 +135,13 @@ func (o *Optimizer) optimizeNode(node front.Node) front.Node {
 
 	case *front.CallExpr:
 		return o.optimizeCall(n)
+	case *front.ObjectInstance:
+		for name, value := range n.Fields {
+			if value != nil {
+				n.Fields[name] = o.optimizeNode(value)
+			}
+		}
+		return n
 
 	case *front.VarDecl:
 		if n.Expr != nil {
@@ -670,9 +688,21 @@ func (o *Optimizer) collectUsedIdents(node front.Node, used map[string]bool) {
 			o.collectUsedIdents(n.Expr, used)
 		}
 	case *front.CallExpr:
+		if n.Receiver != "" && n.Receiver != "this" && n.Receiver != "self" {
+			used[n.Receiver] = true
+		}
+		if n.ReceiverNode != nil {
+			o.collectUsedIdents(n.ReceiverNode, used)
+		}
 		for _, arg := range n.Args {
 			if arg != nil {
 				o.collectUsedIdents(arg, used)
+			}
+		}
+	case *front.ObjectInstance:
+		for _, value := range n.Fields {
+			if value != nil {
+				o.collectUsedIdents(value, used)
 			}
 		}
 	case *front.FormatExpr:

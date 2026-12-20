@@ -576,7 +576,7 @@ static sk_dict* __sk__net_http(const char* method, const char* url,
         snprintf(pb, sizeof(pb), ":%d", port);
         __sk__net_buf_str(&req, pb);
     }
-    __sk__net_buf_str(&req, "\r\nUser-Agent: Skorpion-network/1.0\r\nAccept: */*\r\nConnection: close\r\n");
+    __sk__net_buf_str(&req, "\r\nUser-Agent: Weesk-network/1.0\r\nAccept: */*\r\nConnection: close\r\n");
     if (body != NULL && bodylen > 0) {
         char cl[64];
         snprintf(cl, sizeof(cl), "Content-Length: %lu\r\n", (unsigned long)bodylen);

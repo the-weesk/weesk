@@ -21,13 +21,13 @@ const (
 
 var (
 	mu       sync.Mutex
-	errors   []SkorpionError
-	warnings []SkorpionError
-	all      []SkorpionError // errors + warnings в порядке поступления
+	errors   []WeeskError
+	warnings []WeeskError
+	all      []WeeskError // errors + warnings в порядке поступления
 	hasFatal bool
 )
 
-type SkorpionError struct {
+type WeeskError struct {
 	Code      string
 	Message   string
 	Line      int
@@ -40,7 +40,7 @@ type SkorpionError struct {
 	CustomTip string
 }
 
-func (e *SkorpionError) GetCodeInfo() ErrorCode {
+func (e *WeeskError) GetCodeInfo() ErrorCode {
 	if info, ok := ErrorCodes[e.Code]; ok {
 		return info
 	}
@@ -53,7 +53,7 @@ func (e *SkorpionError) GetCodeInfo() ErrorCode {
 }
 
 // Severity возвращает уровень сообщения для лога.
-func (e *SkorpionError) Severity() Severity {
+func (e *WeeskError) Severity() Severity {
 	switch {
 	case e.Fatal:
 		return SeverityFatal
@@ -67,7 +67,7 @@ func (e *SkorpionError) Severity() Severity {
 }
 
 // SeverityString — "Fatal" / "Err" / "Warn" / "Info".
-func (e *SkorpionError) SeverityString() string {
+func (e *WeeskError) SeverityString() string {
 	switch e.Severity() {
 	case SeverityFatal:
 		return "Fatal"
@@ -83,16 +83,16 @@ func (e *SkorpionError) SeverityString() string {
 func InitErrors() {
 	mu.Lock()
 	defer mu.Unlock()
-	errors = make([]SkorpionError, 0)
-	warnings = make([]SkorpionError, 0)
-	all = make([]SkorpionError, 0)
+	errors = make([]WeeskError, 0)
+	warnings = make([]WeeskError, 0)
+	all = make([]WeeskError, 0)
 	hasFatal = false
 }
 
 func NewError(code, message string, line, col int, file string) {
 	mu.Lock()
 	defer mu.Unlock()
-	e := SkorpionError{
+	e := WeeskError{
 		Code:    code,
 		Message: message,
 		Line:    line,
@@ -106,7 +106,7 @@ func NewError(code, message string, line, col int, file string) {
 func NewFatalError(code, message string, line, col int, file string) {
 	mu.Lock()
 	defer mu.Unlock()
-	e := SkorpionError{
+	e := WeeskError{
 		Code:    code,
 		Message: message,
 		Line:    line,
@@ -122,7 +122,7 @@ func NewFatalError(code, message string, line, col int, file string) {
 func NewWarning(code, message string, line, col int, file string) {
 	mu.Lock()
 	defer mu.Unlock()
-	e := SkorpionError{
+	e := WeeskError{
 		Code:    code,
 		Message: message,
 		Line:    line,
@@ -137,7 +137,7 @@ func NewWarning(code, message string, line, col int, file string) {
 func NewWarningWithTip(code, message string, line, col int, file string, tip string) {
 	mu.Lock()
 	defer mu.Unlock()
-	e := SkorpionError{
+	e := WeeskError{
 		Code:      code,
 		Message:   message,
 		Line:      line,
@@ -153,7 +153,7 @@ func NewWarningWithTip(code, message string, line, col int, file string, tip str
 func NewErrorSpan(code, message string, line, col, endLine, endCol int, file string) {
 	mu.Lock()
 	defer mu.Unlock()
-	e := SkorpionError{
+	e := WeeskError{
 		Code:      code,
 		Message:   message,
 		Line:      line,
@@ -169,7 +169,7 @@ func NewErrorSpan(code, message string, line, col, endLine, endCol int, file str
 func NewWarningSpan(code, message string, line, col, endLine, endCol int, file string) {
 	mu.Lock()
 	defer mu.Unlock()
-	e := SkorpionError{
+	e := WeeskError{
 		Code:      code,
 		Message:   message,
 		Line:      line,
@@ -183,16 +183,16 @@ func NewWarningSpan(code, message string, line, col, endLine, endCol int, file s
 	all = append(all, e)
 }
 
-func TakeErrorsList() []SkorpionError {
+func TakeErrorsList() []WeeskError {
 	mu.Lock()
 	defer mu.Unlock()
-	return append([]SkorpionError{}, errors...)
+	return append([]WeeskError{}, errors...)
 }
 
-func TakeWarningsList() []SkorpionError {
+func TakeWarningsList() []WeeskError {
 	mu.Lock()
 	defer mu.Unlock()
-	return append([]SkorpionError{}, warnings...)
+	return append([]WeeskError{}, warnings...)
 }
 
 // Count возвращает количество всех сообщений (errors + warnings).
@@ -246,7 +246,7 @@ func ClearFatal() {
 // без cli-зависимостей). Используется логом для секции ERRORS.
 func WriteAllTo(w io.Writer) {
 	mu.Lock()
-	snapshot := append([]SkorpionError{}, all...)
+	snapshot := append([]WeeskError{}, all...)
 	mu.Unlock()
 
 	if len(snapshot) == 0 {
@@ -284,8 +284,8 @@ func WriteAllTo(w io.Writer) {
 }
 
 type ErrorReport struct {
-	Errors     []SkorpionError
-	Warnings   []SkorpionError
+	Errors     []WeeskError
+	Warnings   []WeeskError
 	FilePath   string
 	SourceCode []string
 	TotalTime  time.Duration

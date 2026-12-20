@@ -7,12 +7,12 @@ import (
 	"runtime/debug"
 	"strings"
 
-	"skrp/res"
-	"skrp/res/errors"
-	"skrp/res/log"
+	"weesk/res"
+	"weesk/res/errors"
+	"weesk/res/log"
 )
 
-const version = "1.0.0"
+const version = "26.12.1-alpha_1"
 
 type manifestLight struct {
 	Name    string

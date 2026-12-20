@@ -5,12 +5,12 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"skrp/res/utils"
+	"weesk/res/utils"
 )
 
-// CacheRoot возвращает базовый каталог кэша Skorpion.
+// CacheRoot возвращает базовый каталог кэша Weesk.
 //
-//	Windows:     %LOCALAPPDATA%\Skorpion
+//	Windows:     %LOCALAPPDATA%\Weesk
 //	Linux/macOS: $XDG_DATA_HOME/skorpion или ~/.local/share/skorpion
 func CacheRoot() string {
 	if runtime.GOOS == "windows" {
@@ -22,7 +22,7 @@ func CacheRoot() string {
 			home, _ := os.UserHomeDir()
 			base = filepath.Join(home, "AppData", "Local")
 		}
-		return filepath.Join(base, "Skorpion")
+		return filepath.Join(base, "Weesk")
 	}
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
 		return filepath.Join(xdg, "skorpion")

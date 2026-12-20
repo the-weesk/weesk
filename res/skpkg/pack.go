@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"skrp/res/front"
-	"skrp/res/utils"
+	"weesk/res/front"
+	"weesk/res/utils"
 )
 
 type PackOptions struct {
