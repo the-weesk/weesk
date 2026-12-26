@@ -10,12 +10,16 @@ import (
 )
 
 type Parser struct {
-	lexer       *Lexer
-	current     Token
-	peek        Token
-	hasErrors   bool
-	FileName    string
-	objectNames map[string]bool
+	typeNames        map[string]bool // enum-имена, допустимые в позиции типа
+	selectivePaths   map[string]bool // модули, уже импортированные селективно
+	lexer            *Lexer
+	current          Token
+	peek             Token
+	hasErrors        bool
+	FileName         string
+	objectNames      map[string]bool
+	qualObjectNames  map[string]bool // "mod.A" — квалифицированные объекты
+	importQualifiers map[string]bool // алиасы/имена модулей из use
 }
 
 func (p *Parser) advance() {
@@ -92,6 +96,9 @@ func expectErrorInfo(tt TokenType) (string, string) {
 }
 
 func (p *Parser) isType(token Token) bool {
+	if token.Type == TOKEN_IDENT && p.typeNames[token.Literal] {
+		return true
+	}
 	switch token.Literal {
 	case "void", "int", "uwee", "wee", "long", "string", "float", "double", "bool", "char", "arr", "dict", "any", "T", "Object":
 		return true
@@ -107,6 +114,10 @@ func (p *Parser) Parse() *Program {
 	}
 
 	p.objectNames = make(map[string]bool)
+	p.qualObjectNames = make(map[string]bool)
+	p.importQualifiers = make(map[string]bool)
+	p.typeNames = make(map[string]bool)
+	p.selectivePaths = make(map[string]bool)
 	prog := &Program{
 		Position:   p.pos(),
 		Imports:    []*Import{},
@@ -173,6 +184,20 @@ func (p *Parser) Parse() *Program {
 			}
 			continue
 		}
+		// enum Name { ... }
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "enum" {
+			pos := p.pos()
+			p.advance() // enum
+			ed := p.parseEnumDecl(pos)
+			if ed != nil {
+				prog.Enums = append(prog.Enums, ed)
+				p.typeNames[ed.Name] = true
+			}
+			if errors.HasFatal() {
+				return prog
+			}
+			continue
+		}
 		// object Name include {...}
 		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "object" {
 			pos := p.pos()
@@ -212,6 +237,16 @@ func (p *Parser) Parse() *Program {
 			inc := p.parseIncludeC()
 			if inc != nil {
 				prog.GlobalIncludeC = append(prog.GlobalIncludeC, inc.Code)
+			}
+			continue
+		}
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "enum" {
+			pos := p.pos()
+			p.advance() // enum
+			ed := p.parseEnumDecl(pos)
+			if ed != nil {
+				prog.Enums = append(prog.Enums, ed)
+				p.typeNames[ed.Name] = true
 			}
 			continue
 		}
@@ -421,14 +456,12 @@ func (p *Parser) parseImport() *Import {
 			imp.Path += "@" + version
 		}
 
-		if p.peek.Type == TOKEN_AMPERSAND {
-			p.advance()
-			if p.peek.Type == TOKEN_IDENT {
-				imp.Alias = p.peek.Literal
-				p.advance()
-			}
+		p.parseImportTail(imp)
+		q := imp.Alias
+		if q == "" {
+			q = GetModuleName(imp.Path)
 		}
-
+		p.importQualifiers[q] = true
 		return imp
 	}
 
@@ -443,15 +476,12 @@ func (p *Parser) parseImport() *Import {
 		p.advance()
 	}
 	imp.Path = path
-
-	if p.peek.Type == TOKEN_AMPERSAND {
-		p.advance()
-		if p.peek.Type == TOKEN_IDENT {
-			imp.Alias = p.peek.Literal
-			p.advance()
-		}
+	p.parseImportTail(imp)
+	q := imp.Alias
+	if q == "" {
+		q = GetModuleName(imp.Path)
 	}
-
+	p.importQualifiers[q] = true
 	return imp
 }
 
@@ -814,6 +844,13 @@ func (p *Parser) parseStatement() Node {
 			return p.parseVarDecl()
 		case "this", "self":
 			return p.parseAssignmentOrCall()
+		case "enum":
+			pos := p.pos()
+			p.hasErrors = true
+			errors.NewFatalError("0740",
+				"'enum' declaration is only allowed at module level",
+				pos.Line, pos.Column, p.FileName)
+			return nil
 		case "object", "class":
 			pos := p.pos()
 			p.hasErrors = true
@@ -839,6 +876,9 @@ func (p *Parser) parseStatement() Node {
 		return p.parseIncludeC()
 
 	case TOKEN_IDENT:
+		if p.typeNames[p.peek.Literal] {
+			return p.parseVarDecl()
+		}
 		return p.parseAssignmentOrCall()
 
 	case TOKEN_STRING, TOKEN_NUMBER, TOKEN_LPAREN:
@@ -2604,7 +2644,10 @@ func (p *Parser) parseArrayType() string {
 	p.advance()
 
 	var innerType string
-	if p.peek.Type == TOKEN_KEYWORD {
+	if p.peek.Type == TOKEN_IDENT && p.typeNames[p.peek.Literal] {
+		innerType = p.peek.Literal
+		p.advance()
+	} else if p.peek.Type == TOKEN_KEYWORD {
 		switch p.peek.Literal {
 		case "int", "string", "float", "double", "bool", "char", "any", "Object":
 			innerType = p.peek.Literal
@@ -2987,12 +3030,10 @@ func (p *Parser) parsePostfix(expr Node) Node {
 	if p.hasErrors || errors.HasFatal() {
 		return expr
 	}
-
 	for {
 		if p.hasErrors || errors.HasFatal() {
 			return nil
 		}
-
 		// Проверка на notready ТОЛЬКО если дальше идет [ или .
 		if _, isNR := expr.(*NotReady); isNR {
 			if p.peek.Type == TOKEN_LBRACKET || p.peek.Type == TOKEN_DOT {
@@ -3002,9 +3043,15 @@ func (p *Parser) parsePostfix(expr Node) Node {
 					p.peek.Line, p.peek.Column, p.FileName)
 				return nil
 			}
-			return expr // Если после notready ничего нет — возвращаем как есть
+			return expr
 		}
-
+		// A{...} / mod.A{...} — копия объекта
+		if id, ok := expr.(*Ident); ok && p.peek.Type == TOKEN_LBRACE {
+			if p.objectNames[id.Name] || p.qualObjectNames[id.Name] {
+				return p.parseObjectInstance(id.Name, id.Position)
+			}
+			return expr
+		}
 		if p.peek.Type == TOKEN_LBRACKET {
 			p.advance()
 			indexPos := p.pos()
@@ -3020,7 +3067,6 @@ func (p *Parser) parsePostfix(expr Node) Node {
 				return nil
 			}
 			p.advance()
-
 			if ident, ok := expr.(*Ident); ok {
 				expr = &ArrayIndex{
 					Position: ident.Position,
@@ -3036,12 +3082,10 @@ func (p *Parser) parsePostfix(expr Node) Node {
 			}
 			continue
 		}
-
 		if p.peek.Type != TOKEN_DOT {
 			return expr
 		}
 		p.advance()
-
 		if p.peek.Type == TOKEN_IDENT && p.peek.Literal == "length" {
 			p.advance()
 			lenPos := p.pos()
@@ -3059,23 +3103,29 @@ func (p *Parser) parsePostfix(expr Node) Node {
 			}
 			continue
 		}
-
 		if p.peek.Type == TOKEN_IDENT {
 			methodName := p.peek.Literal
 			methodPos := p.pos()
 			p.advance()
-
+			// mod.A ... → синтетический Ident "mod.A"; цикл разберёт
+			// .field / .method() / {...} уже относительно него.
+			// Только если дальше '.' или '{' (иначе это вызов mod.func()).
+			if id, ok := expr.(*Ident); ok && p.importQualifiers[id.Name] &&
+				(p.peek.Type == TOKEN_DOT || p.peek.Type == TOKEN_LBRACE) {
+				qual := id.Name + "." + methodName
+				p.qualObjectNames[qual] = true
+				expr = &Ident{Position: id.Position, Name: qual}
+				continue
+			}
 			if p.peek.Type == TOKEN_LPAREN {
 				callArgs := p.parseArgList()
 				if callArgs == nil {
 					return nil
 				}
-
 				var recvName string
 				if id, ok := expr.(*Ident); ok {
 					recvName = id.Name
 				}
-
 				expr = &CallExpr{
 					Position:     methodPos,
 					Name:         methodName,
@@ -3085,7 +3135,6 @@ func (p *Parser) parsePostfix(expr Node) Node {
 				}
 				continue
 			}
-
 			if ident, ok := expr.(*Ident); ok {
 				expr = &FieldAccess{
 					Position: ident.Position,
@@ -3332,6 +3381,177 @@ func (p *Parser) parseClassDecl(pos Position) *ClassDecl {
 	}
 	p.advance()
 	return cd
+}
+
+// AddTypeName регистрирует имя типа (enum), пришедшее из импорта.
+// Вызывается слоем импортов до разбора тел: парсер должен знать,
+// что `Name x = VAL` — объявление, а не вызов.
+func (p *Parser) AddTypeName(name string) {
+	if p.typeNames == nil {
+		p.typeNames = make(map[string]bool)
+	}
+	p.typeNames[name] = true
+}
+
+// parseImportTail — '&alias' и/или '{ ... }' после пути, в любом порядке.
+func (p *Parser) parseImportTail(imp *Import) {
+	if p.selectivePaths == nil {
+		p.selectivePaths = make(map[string]bool)
+	}
+	for {
+		if p.peek.Type == TOKEN_AMPERSAND {
+			p.advance()
+			if p.peek.Type != TOKEN_IDENT {
+				p.hasErrors = true
+				errors.NewFatalError("0551",
+					fmt.Sprintf("Expected alias name after '&', got '%s'", p.peek.Literal),
+					p.peek.Line, p.peek.Column, p.FileName)
+				return
+			}
+			imp.Alias = p.peek.Literal
+			p.advance()
+			continue
+		}
+		if p.peek.Type == TOKEN_LBRACE {
+			if p.selectivePaths[imp.Path] {
+				p.hasErrors = true
+				errors.NewFatalError("0729",
+					fmt.Sprintf("Module '%s' is already imported selectively — list all names in one '{ ... }'", imp.Path),
+					p.peek.Line, p.peek.Column, p.FileName)
+				return
+			}
+			p.selectivePaths[imp.Path] = true
+			p.advance() // {
+			seen := make(map[string]bool)
+			for p.peek.Type != TOKEN_RBRACE && p.peek.Type != TOKEN_EOF {
+				if p.peek.Type != TOKEN_IDENT &&
+					!(p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "Error") {
+					p.hasErrors = true
+					errors.NewFatalError("0730",
+						fmt.Sprintf("Expected name in import list, got '%s'", p.peek.Literal),
+						p.peek.Line, p.peek.Column, p.FileName)
+					return
+				}
+				itemPos := p.pos()
+				name := p.peek.Literal
+				p.advance()
+				isFunc := false
+				if p.peek.Type == TOKEN_LPAREN {
+					isFunc = true
+					p.advance()
+					if p.peek.Type != TOKEN_RPAREN {
+						p.hasErrors = true
+						errors.NewFatalError("0731",
+							fmt.Sprintf("Arguments are not allowed in import list: use '%s()', not '%s(...)'", name, name),
+							p.peek.Line, p.peek.Column, p.FileName)
+						return
+					}
+					p.advance()
+				}
+				if seen[name] {
+					p.hasErrors = true
+					errors.NewFatalError("0733",
+						fmt.Sprintf("Duplicate name '%s' in import list", name),
+						itemPos.Line, itemPos.Column, p.FileName)
+					return
+				}
+				seen[name] = true
+				imp.Items = append(imp.Items, &ImportItem{
+					Position: itemPos, Name: name, IsFunc: isFunc,
+				})
+				if p.peek.Type == TOKEN_COMMA {
+					p.advance()
+					continue
+				}
+				break
+			}
+			if p.peek.Type != TOKEN_RBRACE {
+				p.hasErrors = true
+				errors.NewFatalError("0734",
+					fmt.Sprintf("Expected '}' after import list, got '%s'", p.peek.Literal),
+					p.peek.Line, p.peek.Column, p.FileName)
+				return
+			}
+			p.advance()
+			continue
+		}
+		break
+	}
+}
+
+// parseEnumDecl разбирает enum [*]Name { Val, VAL } (после `enum`).
+func (p *Parser) parseEnumDecl(pos Position) *EnumDecl {
+	if p.hasErrors || errors.HasFatal() {
+		return nil
+	}
+	isExport := true
+	if p.peek.Type == TOKEN_STAR {
+		isExport = false
+		p.advance()
+	}
+	if p.peek.Type != TOKEN_IDENT {
+		p.hasErrors = true
+		errors.NewFatalError("0735",
+			fmt.Sprintf("Expected enum name, got '%s'", p.peek.Literal),
+			p.peek.Line, p.peek.Column, p.FileName)
+		return nil
+	}
+	name := p.peek.Literal
+	namePos := p.pos()
+	p.advance()
+	if p.peek.Type != TOKEN_LBRACE {
+		p.hasErrors = true
+		errors.NewFatalError("0736",
+			fmt.Sprintf("Expected '{' after enum name, got '%s'", p.peek.Literal),
+			p.peek.Line, p.peek.Column, p.FileName)
+		return nil
+	}
+	p.advance() // {
+	ed := &EnumDecl{
+		Position: pos,
+		NamePos:  namePos,
+		Name:     name,
+		IsExport: isExport,
+		File:     p.FileName,
+		Values:   []*EnumValue{},
+	}
+	seen := make(map[string]bool)
+	for p.peek.Type != TOKEN_RBRACE && p.peek.Type != TOKEN_EOF {
+		if p.hasErrors || errors.HasFatal() {
+			break
+		}
+		if p.peek.Type != TOKEN_IDENT {
+			p.hasErrors = true
+			errors.NewFatalError("0737",
+				fmt.Sprintf("Expected enum value name, got '%s'", p.peek.Literal),
+				p.peek.Line, p.peek.Column, p.FileName)
+			return nil
+		}
+		vpos := p.pos()
+		vname := p.peek.Literal
+		p.advance()
+		if seen[vname] {
+			p.hasErrors = true
+			errors.NewFatalError("0738",
+				fmt.Sprintf("Duplicate value '%s' in enum '%s'", vname, name),
+				vpos.Line, vpos.Column, p.FileName)
+			return nil
+		}
+		seen[vname] = true
+		ed.Values = append(ed.Values, &EnumValue{Position: vpos, Name: vname})
+		if p.peek.Type == TOKEN_COMMA || p.peek.Type == TOKEN_SEMICOLON {
+			p.advance()
+		}
+	}
+	if p.peek.Type != TOKEN_RBRACE {
+		p.hasErrors = true
+		errors.NewFatalError("0739",
+			fmt.Sprintf("Expected '}' after enum values, got '%s'", p.peek.Literal),
+			p.peek.Line, p.peek.Column, p.FileName)
+		return nil
+	}
+	p.advance()
+	return ed
 }
 
 // parseObjectInstance разбирает A{field: value, ...} (копия объекта).

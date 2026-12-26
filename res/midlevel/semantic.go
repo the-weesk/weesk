@@ -11,36 +11,46 @@ import (
 )
 
 type SemanticAnalyzer struct {
-	GlobalScope     *Scope
-	CurrentScope    *Scope
-	CurrentFunction *front.Function
-	CurrentFile     string
-	Program         *front.Program
-	Errors          []errors.WeeskError
-	ImportedFuncs   map[string]*front.Function
-	ImportManager   *front.ImportManager
-	ErrorTypes      map[string]*front.ErrorDecl
-	IsLibrary       bool
-	LoopDepth       int
-	ObjectTypes     map[string]*front.ObjectDecl
-	ClassTypes      map[string]*front.ClassDecl
-	ObjectOrigin    map[string]string
-	RefVars         map[string]bool
-	CurrentObject   *front.ObjectDecl
-	CurrentClass    *front.ClassDecl
+	GlobalScope      *Scope
+	CurrentScope     *Scope
+	CurrentFunction  *front.Function
+	CurrentFile      string
+	Program          *front.Program
+	Errors           []errors.WeeskError
+	ImportedFuncs    map[string]*front.Function
+	ImportManager    *front.ImportManager
+	ErrorTypes       map[string]*front.ErrorDecl
+	IsLibrary        bool
+	LoopDepth        int
+	ObjectTypes      map[string]*front.ObjectDecl
+	ClassTypes       map[string]*front.ClassDecl
+	ObjectOrigin     map[string]string
+	RefVars          map[string]bool
+	CurrentObject    *front.ObjectDecl
+	CurrentClass     *front.ClassDecl
+	EnumTypes        map[string]*front.EnumDecl   // имя enum → decl
+	enumValueOwner   map[string]string            // имя значения → имя enum
+	enumValueOrdinal map[string]int               // имя значения → порядковый номер
+	qualObjects      map[string]*front.ObjectDecl // "mod.A" → объект
+	qualEnums        map[string]*front.EnumDecl   // "mod.E" → enum
 }
 
 func NewSemanticAnalyzer(prog *front.Program) *SemanticAnalyzer {
 	return &SemanticAnalyzer{
-		Program:       prog,
-		GlobalScope:   NewScope(nil, true),
-		ImportedFuncs: make(map[string]*front.Function),
-		ImportManager: nil,
-		ErrorTypes:    make(map[string]*front.ErrorDecl),
-		ObjectTypes:   make(map[string]*front.ObjectDecl),
-		ClassTypes:    make(map[string]*front.ClassDecl),
-		ObjectOrigin:  make(map[string]string),
-		RefVars:       make(map[string]bool),
+		Program:          prog,
+		GlobalScope:      NewScope(nil, true),
+		ImportedFuncs:    make(map[string]*front.Function),
+		ImportManager:    nil,
+		ErrorTypes:       make(map[string]*front.ErrorDecl),
+		ObjectTypes:      make(map[string]*front.ObjectDecl),
+		ClassTypes:       make(map[string]*front.ClassDecl),
+		ObjectOrigin:     make(map[string]string),
+		RefVars:          make(map[string]bool),
+		EnumTypes:        make(map[string]*front.EnumDecl),
+		enumValueOwner:   make(map[string]string),
+		enumValueOrdinal: make(map[string]int),
+		qualObjects:      make(map[string]*front.ObjectDecl),
+		qualEnums:        make(map[string]*front.EnumDecl),
 	}
 }
 
@@ -147,6 +157,10 @@ func (sa *SemanticAnalyzer) Analyze() bool {
 	for _, od := range sa.Program.Objects {
 		sa.registerObjectDecl(od)
 	}
+	for _, ed := range sa.Program.Enums {
+		sa.registerEnumDecl(ed)
+	}
+	sa.registerImportedObjectsEnums()
 	sa.registerGlobalVars()
 
 	for _, fn := range sa.Program.Functions {
@@ -1617,6 +1631,9 @@ func (sa *SemanticAnalyzer) analyzeIdent(ident *front.Ident) front.Node {
 	if ident.Name == "true" || ident.Name == "false" {
 		return ident
 	}
+	if _, ok := sa.enumValueOwner[ident.Name]; ok {
+		return ident
+	}
 	if ident.Name == "this" || ident.Name == "self" {
 		sa.addError("1584",
 			fmt.Sprintf("'%s' is not a value — use 'this.field', 'this.method()' or 'self.method()'", ident.Name),
@@ -2171,6 +2188,9 @@ func (sa *SemanticAnalyzer) analyzeForIn(forIn *front.ForInStmt) front.Node {
 }
 
 func (sa *SemanticAnalyzer) isValidType(typ string) bool {
+	if _, ok := sa.EnumTypes[typ]; ok {
+		return true
+	}
 	if utils.IsUnionType(typ) {
 		for _, t := range utils.ParseUnionTypes(typ) {
 			if !sa.isValidType(t) {
@@ -2310,6 +2330,9 @@ func (sa *SemanticAnalyzer) getNodeType(node front.Node) string {
 	case *front.Ident:
 		if n.Name == "true" || n.Name == "false" {
 			return "bool"
+		}
+		if owner, ok := sa.enumValueOwner[n.Name]; ok {
+			return owner
 		}
 		sym := sa.CurrentScope.Resolve(n.Name)
 		if sym != nil {
@@ -3175,18 +3198,59 @@ func (sa *SemanticAnalyzer) arrayArgCompatible(paramType, argType string) bool {
 // True-OOP: объекты, классы, ссылки
 // ============================================================================
 
+// objectVisible — виден ли объект из текущего модуля.
+// Свои (Module == "") видны всегда; чужие — только без '*' (IsExport).
+func (sa *SemanticAnalyzer) objectVisible(od *front.ObjectDecl) bool {
+	if od == nil {
+		return false
+	}
+	if od.Module == "" {
+		return true
+	}
+	return od.IsExport
+}
+
 func (sa *SemanticAnalyzer) objectByName(name string) *front.ObjectDecl {
 	if name == "" {
 		return nil
 	}
-	return sa.ObjectTypes[name]
+	if od, ok := sa.ObjectTypes[name]; ok {
+		if sa.objectVisible(od) {
+			return od
+		}
+		return nil
+	}
+	if od, ok := sa.qualObjects[name]; ok {
+		return od
+	}
+	return nil
 }
 
+// classByName — класс приватен по имени всегда. Чужой класс доступен только
+// как часть видимого объекта, который его подключил: без него методы объекта
+// не собрать. Напрямую 'class Foreign' в include не подставить.
 func (sa *SemanticAnalyzer) classByName(name string) *front.ClassDecl {
 	if name == "" {
 		return nil
 	}
-	return sa.ClassTypes[name]
+	cd := sa.ClassTypes[name]
+	if cd == nil {
+		return nil
+	}
+	if cd.Module == "" {
+		return cd
+	}
+	for _, od := range sa.ObjectTypes {
+		if !sa.objectVisible(od) {
+			continue
+		}
+		for _, cn := range od.Classes {
+			if cn == name {
+				return cd
+			}
+		}
+	}
+	return nil
 }
 
 // objectMethod — метод объекта по приоритету include:
@@ -3570,6 +3634,11 @@ func (sa *SemanticAnalyzer) registerObjectDecl(od *front.ObjectDecl) {
 	if od == nil {
 		return
 	}
+	// Приватный чужой объект не регистрируем вовсе: любое обращение к нему
+	// даст "Unknown object" / "has no field" / "has no method".
+	if !sa.objectVisible(od) {
+		return
+	}
 	if existing := sa.GlobalScope.Resolve(od.Name); existing != nil {
 		sa.addError("1500",
 			fmt.Sprintf("Name '%s' already declared", od.Name),
@@ -3639,11 +3708,11 @@ func (sa *SemanticAnalyzer) registerObjectDecl(od *front.ObjectDecl) {
 	sa.GlobalScope.Define(od.Name, SYM_CONST, "Object", od.IsExport)
 }
 
-// analyzeObjects — тела методов анализируются в контексте каждого объекта:
-// один класс может быть подключён к нескольким объектам с разным набором полей.
+// analyzeObjects — тела методов анализируются в контексте каждого объекта.
+// Приватные чужие объекты пропускаются целиком.
 func (sa *SemanticAnalyzer) analyzeObjects() {
 	for _, od := range sa.Program.Objects {
-		if od == nil {
+		if !sa.objectVisible(od) {
 			continue
 		}
 		for _, cn := range od.Classes {
@@ -3666,4 +3735,108 @@ func (sa *SemanticAnalyzer) analyzeObjects() {
 	}
 	sa.CurrentObject = nil
 	sa.CurrentClass = nil
+}
+
+// importAllowsBare — видно ли имя без квалификации в данном импорте.
+// Приоритет: selective { ... } > # > &alias (алиас даёт только квалификацию).
+func (sa *SemanticAnalyzer) importAllowsBare(imp *front.Import, name string) bool {
+	if imp == nil {
+		return false
+	}
+	if len(imp.Items) > 0 {
+		for _, it := range imp.Items {
+			if it != nil && it.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	return imp.All
+}
+
+// registerImportedObjectsEnums — наполняет реестры импортированных объектов
+// и enum: квалифицированные ("mod.A") всегда, голые — по правилам видимости.
+func (sa *SemanticAnalyzer) registerImportedObjectsEnums() {
+	if sa.ImportManager == nil {
+		return
+	}
+	for _, imp := range sa.Program.Imports {
+		mod := sa.ImportManager.GetLoadedModule(imp.Path)
+		if mod == nil {
+			continue
+		}
+		qual := sa.importQualifier(imp)
+		for _, od := range mod.Objects {
+			if od == nil || !od.IsExport {
+				continue
+			}
+			sa.qualObjects[qual+"."+od.Name] = od
+			if sa.importAllowsBare(imp, od.Name) {
+				if _, exists := sa.ObjectTypes[od.Name]; !exists {
+					sa.ObjectTypes[od.Name] = od
+				}
+			}
+		}
+		for _, ed := range mod.Enums {
+			if ed == nil || !ed.IsExport {
+				continue
+			}
+			sa.qualEnums[qual+"."+ed.Name] = ed
+			if sa.importAllowsBare(imp, ed.Name) {
+				if _, exists := sa.EnumTypes[ed.Name]; !exists {
+					sa.registerEnumDecl(ed)
+				}
+			}
+		}
+	}
+}
+
+func (sa *SemanticAnalyzer) registerEnumDecl(ed *front.EnumDecl) {
+	if ed == nil {
+		return
+	}
+	if _, exists := sa.EnumTypes[ed.Name]; exists {
+		sa.addError("1500",
+			fmt.Sprintf("Enum '%s' already declared", ed.Name),
+			ed.GetNameLine(), ed.GetNameColumn(), ed.File)
+		return
+	}
+	if existing := sa.GlobalScope.Resolve(ed.Name); existing != nil {
+		sa.addError("1500",
+			fmt.Sprintf("Name '%s' already declared", ed.Name),
+			ed.GetNameLine(), ed.GetNameColumn(), ed.File)
+		return
+	}
+	sa.EnumTypes[ed.Name] = ed
+	seen := make(map[string]bool)
+	for i, v := range ed.Values {
+		if v == nil {
+			continue
+		}
+		if seen[v.Name] {
+			sa.addError("1505",
+				fmt.Sprintf("Duplicate value '%s' in enum '%s'", v.Name, ed.Name),
+				v.GetLine(), v.GetColumn(), ed.File)
+			continue
+		}
+		seen[v.Name] = true
+		if prev, ok := sa.enumValueOwner[v.Name]; ok {
+			sa.addError("1500",
+				fmt.Sprintf("Enum value '%s' already used by enum '%s'", v.Name, prev),
+				v.GetLine(), v.GetColumn(), ed.File)
+			continue
+		}
+		sa.enumValueOwner[v.Name] = ed.Name
+		sa.enumValueOrdinal[v.Name] = i
+	}
+	sa.GlobalScope.Define(ed.Name, SYM_CONST, "enum", ed.IsExport)
+}
+
+// enumOrdinal — порядковый номер значения enum (для pipeline/codegen).
+func (sa *SemanticAnalyzer) enumOrdinal(valueName string) (string, int, bool) {
+	owner, ok := sa.enumValueOwner[valueName]
+	if !ok {
+		return "", 0, false
+	}
+	return owner, sa.enumValueOrdinal[valueName], true
 }

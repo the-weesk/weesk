@@ -2820,11 +2820,11 @@ func (p *Pipeline) wrapToAny(t string, val IRValue, irFn *IRFunction) IRValue {
 		})
 		return IRValue{Type: "any", Var: tmp}
 	}
-
 	if t == "any" || utils.IsUnionType(t) {
 		return val
 	}
-
+	// any_dict не копирует payload, поэтому сначала делаем владеющую копию,
+	// и только потом отдаём её через dict_take.
 	if t == "dict" {
 		copyVar := p.newTemp()
 		irFn.Locals = append(irFn.Locals, IRLocal{Type: "dict", Name: copyVar})
@@ -2838,15 +2838,10 @@ func (p *Pipeline) wrapToAny(t string, val IRValue, irFn *IRFunction) IRValue {
 		})
 		return IRValue{Type: "any", Var: tmp}
 	}
-
 	tmp := p.newTemp()
 	irFn.Locals = append(irFn.Locals, IRLocal{Type: "any", Name: tmp})
-	meta := t
-	if t == "string" {
-		meta = "string_take"
-	}
 	irFn.Instructions = append(irFn.Instructions, IRInstruction{
-		Op: OpWrapAny, Result: tmp, Arg1: val.Var, ReturnType: "any", Metadata: meta,
+		Op: OpWrapAny, Result: tmp, Arg1: val.Var, ReturnType: "any", Metadata: t,
 	})
 	return IRValue{Type: "any", Var: tmp}
 }

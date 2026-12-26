@@ -526,6 +526,9 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("    wsk_array_push(a, &copy);")
 	cg.writeLine("}")
 	cg.writeLine("void wsk_array_push_arr(wsk_array* a, wsk_arr v) { wsk_arr copy = v.__is_null ? WSK_NULL_arr : wsk_arr_new(wsk_array_deep_copy(v.value)); wsk_array_push(a, &copy); }")
+	cg.writeLine("wsk_Object wsk_object_value_copy(wsk_Object v);")
+	cg.writeLine("wsk_Object wsk_object_deref_copy(wsk_Object* p);")
+	cg.writeLine("void wsk_array_push_object(wsk_array* a, wsk_Object v) { wsk_Object copy = wsk_object_value_copy(v); wsk_array_push(a, &copy); }")
 	cg.writeLine("void wsk_array_push_dict(wsk_array* a, wsk_dict_ref v) { wsk_dict_ref copy = v.__is_null ? WSK_NULL_dict : wsk_dict_ref_new(wsk_dict_deep_copy(v.value)); wsk_array_push(a, &copy); }")
 	cg.writeLine("void* wsk_array_get(wsk_array* a, int index) {")
 	cg.writeLine("    if (index < 0 || index >= a->length) return NULL;")
@@ -640,6 +643,7 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("            case 6: { wsk_arr* va = (wsk_arr*)ea; wsk_arr* vb = (wsk_arr*)eb; if (!wsk_arr_eq(*va, *vb).value) return wsk_bool_new(0); break; }")
 	cg.writeLine("            case 7: { wsk_char* va = (wsk_char*)ea; wsk_char* vb = (wsk_char*)eb; if (*va != *vb) return wsk_bool_new(0); break; }")
 	cg.writeLine("            case 8: { wsk_dict_ref* va = (wsk_dict_ref*)ea; wsk_dict_ref* vb = (wsk_dict_ref*)eb; if (!wsk_dict_eq(*va, *vb).value) return wsk_bool_new(0); break; }")
+	cg.writeLine("            case 9: { wsk_Object* va = (wsk_Object*)ea; wsk_Object* vb = (wsk_Object*)eb; if (!wsk_object_eq(va->value, vb->value)) return wsk_bool_new(0); break; }")
 	cg.writeLine("        }")
 	cg.writeLine("    }")
 	cg.writeLine("    return wsk_bool_new(1);")
@@ -720,6 +724,7 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("        case 1: r.data.s = a.data.s ? strdup(a.data.s) : NULL; break;")
 	cg.writeLine("        case 5: r.data.p = a.data.p ? wsk_array_deep_copy((wsk_array*)a.data.p) : NULL; break;")
 	cg.writeLine("        case 8: r.data.p = a.data.p ? wsk_dict_deep_copy((wsk_dict*)a.data.p) : NULL; break;")
+	cg.writeLine("        case 9: r.data.p = a.data.p ? (void*)wsk_object_deep_copy((WskObject*)a.data.p) : NULL; break;")
 	cg.writeLine("    }")
 	cg.writeLine("    return r;")
 	cg.writeLine("}")
@@ -729,6 +734,7 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("        case 1: if (a->data.s) { free(a->data.s); a->data.s = NULL; } break;")
 	cg.writeLine("        case 5: if (a->data.p) { wsk_array_deep_free((wsk_array*)a->data.p); a->data.p = NULL; } break;")
 	cg.writeLine("        case 8: if (a->data.p) { wsk_dict_deep_free((wsk_dict*)a->data.p); a->data.p = NULL; } break;")
+	cg.writeLine("        case 9: if (a->data.p) { wsk_object_deep_free((WskObject*)a->data.p); a->data.p = NULL; } break;")
 	cg.writeLine("    }")
 	cg.writeLine("    a->type = -1;")
 	cg.writeLine("}")
@@ -800,6 +806,7 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("        case 4: return wsk_string_new(a.data.b ? \"true\" : \"false\");")
 	cg.writeLine("        case 5: return wsk_array_to_string((wsk_array*)a.data.p);")
 	cg.writeLine("        case 7: return wsk_char_to_string((wsk_char)a.data.i);")
+	cg.writeLine("        case 9: return wsk_string_new(wsk_object_type_name((WskObject*)a.data.p));")
 	cg.writeLine("        case 8: {")
 	cg.writeLine("            wsk_dict* d = (wsk_dict*)a.data.p;")
 	cg.writeLine("            size_t cap = 256; size_t blen = 0;")
@@ -936,6 +943,7 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("        case 5: return wsk_arr_eq(wsk_arr_new((wsk_array*)a.data.p), wsk_arr_new((wsk_array*)b.data.p));")
 	cg.writeLine("        case 7: return wsk_bool_new(a.data.i == b.data.i);")
 	cg.writeLine("        case 8: return wsk_dict_eq(wsk_dict_ref_new((wsk_dict*)a.data.p), wsk_dict_ref_new((wsk_dict*)b.data.p));")
+	cg.writeLine("        case 9: return wsk_bool_new(wsk_object_eq((WskObject*)a.data.p, (WskObject*)b.data.p));")
 	cg.writeLine("    }")
 	cg.writeLine("    return WSK_NULL_bool;")
 	cg.writeLine("}")
@@ -1003,6 +1011,10 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("            wsk_arr* v = (wsk_arr*)elem;")
 	cg.writeLine("            if (v->__is_null) WSK_APPEND_STR(\"null\");")
 	cg.writeLine("            else { wsk_string s = wsk_array_to_string(v->value); WSK_APPEND_STR(s.value); free(s.value); }")
+	cg.writeLine("        } else if (a->elem_type == 9) {")
+	cg.writeLine("            wsk_Object* v = (wsk_Object*)elem;")
+	cg.writeLine("            if (v->__is_null) WSK_APPEND_STR(\"null\");")
+	cg.writeLine("            else { wsk_string s = wsk_string_new(wsk_object_type_name(v->value)); WSK_APPEND_STR(s.value); free(s.value); }")
 	cg.writeLine("        } else if (a->elem_type == 8) {")
 	cg.writeLine("            wsk_dict_ref* v = (wsk_dict_ref*)elem;")
 	cg.writeLine("            if (v->__is_null) WSK_APPEND_STR(\"null\");")
@@ -1036,6 +1048,7 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("            case 6: wsk_array_push_arr(copy, *(wsk_arr*)elem); break;")
 	cg.writeLine("            case 7: wsk_array_push_char(copy, *(wsk_char*)elem); break;")
 	cg.writeLine("            case 8: wsk_array_push_dict(copy, *(wsk_dict_ref*)elem); break;")
+	cg.writeLine("            case 9: wsk_array_push_object(copy, *(wsk_Object*)elem); break;")
 	cg.writeLine("        }")
 	cg.writeLine("    }")
 	cg.writeLine("    return copy;")
@@ -1049,6 +1062,7 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("            case 5: wsk_any_deep_free((wsk_any*)elem); break;")
 	cg.writeLine("            case 6: { wsk_arr* v = (wsk_arr*)elem; if (v->value) { wsk_array_deep_free(v->value); v->value = NULL; } break; }")
 	cg.writeLine("            case 8: { wsk_dict_ref* v = (wsk_dict_ref*)elem; if (v->value) { wsk_dict_deep_free(v->value); v->value = NULL; } break; }")
+	cg.writeLine("            case 9: { wsk_Object* v = (wsk_Object*)elem; if (v->value) { wsk_object_deep_free(v->value); v->value = NULL; } break; }")
 	cg.writeLine("        }")
 	cg.writeLine("    }")
 	cg.writeLine("    free(a->data);")
@@ -1079,11 +1093,13 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("    int type;")
 	cg.writeLine("    struct WskCleanup* next;")
 	cg.writeLine("} WskCleanup;")
+	cg.writeLine("struct WskDeferFrame;")
 	cg.writeLine("typedef struct WskTryFrame {")
 	cg.writeLine("    jmp_buf env;")
 	cg.writeLine("    void* error;")
 	cg.writeLine("    struct WskTryFrame* prev;")
 	cg.writeLine("    WskCleanup* cleanup;")
+	cg.writeLine("    struct WskDeferFrame* defer_base;")
 	cg.writeLine("} WskTryFrame;")
 	cg.writeLine("WSK_THREAD_LOCAL WskTryFrame* wsk_try_stack = NULL;")
 	cg.writeLine("")
@@ -1103,6 +1119,7 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("    if (a->type == 1 && a->data.s) { free(a->data.s); a->data.s = NULL; }")
 	cg.writeLine("    else if (a->type == 5 && a->data.p) { wsk_array_deep_free((wsk_array*)a->data.p); a->data.p = NULL; }")
 	cg.writeLine("    else if (a->type == 8 && a->data.p) { wsk_dict_deep_free((wsk_dict*)a->data.p); a->data.p = NULL; }")
+	cg.writeLine("    else if (a->type == 9 && a->data.p) { wsk_object_deep_free((WskObject*)a->data.p); a->data.p = NULL; }")
 	cg.writeLine("    a->type = -1;")
 	cg.writeLine("}")
 	cg.writeLine("void wsk_try_register(void** ptr, int type) {")
@@ -1136,6 +1153,7 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("    frame->prev = wsk_try_stack;")
 	cg.writeLine("    frame->cleanup = NULL;")
 	cg.writeLine("    frame->error = NULL;")
+	cg.writeLine("    frame->defer_base = wsk_defer_stack;")
 	cg.writeLine("    wsk_try_stack = frame;")
 	cg.writeLine("}")
 	cg.writeLine("void wsk_try_pop(WskTryFrame* frame) {")
@@ -1179,12 +1197,13 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("}")
 	cg.writeLine("")
 	cg.writeLine("void wsk_throw(void* err, const char* file, int line, int col) {")
-	cg.writeLine("    WskDeferFrame* f = wsk_defer_stack;")
-	cg.writeLine("    while (f) {")
+	cg.writeLine("    struct WskDeferFrame* __stop = wsk_try_stack ? wsk_try_stack->defer_base : NULL;")
+	cg.writeLine("    while (wsk_defer_stack && wsk_defer_stack != __stop) {")
+	cg.writeLine("        WskDeferFrame* f = wsk_defer_stack;")
+	cg.writeLine("        wsk_defer_stack = f->prev;")
 	cg.writeLine("        __wsk__run_defers(f->fns, f->ctxs, f->count);")
-	cg.writeLine("        f = f->prev;")
+	cg.writeLine("        f->count = 0;")
 	cg.writeLine("    }")
-	cg.writeLine("    wsk_defer_stack = NULL;")
 	cg.writeLine("")
 	cg.writeLine("    if (wsk_try_stack == NULL) {")
 	cg.writeLine("        const char* __type = *(const char**)err;")
@@ -1863,7 +1882,8 @@ func (cg *CodeGenerator) generateFunction(fn *IRFunction) {
 	if hasDefers {
 		cg.writeLine("")
 		cg.writeLine("__wsk__defer_label:")
-		cg.writeLine("    __wsk__run_defers(__wsk__defer_fn, __wsk__defer_ctx, __wsk__defer_count);")
+		cg.writeLine("    __wsk__run_defers(__wsk__defer_fn, __wsk__defer_ctx, __wsk__defer_frame.count);")
+		cg.writeLine("    __wsk__defer_frame.count = 0;")
 		cg.writeLine("    wsk_defer_pop();")
 		for _, copyVar := range fn.DeferCopies {
 			for _, local := range fn.Locals {
@@ -2107,7 +2127,8 @@ func (cg *CodeGenerator) emit(ins *IRInstruction, fn *IRFunction) {
 		cg.writeLine(fmt.Sprintf("%s    case 3: strcpy(_buf_%s, \"double\"); break;", indent, ins.Result))
 		cg.writeLine(fmt.Sprintf("%s    case 4: strcpy(_buf_%s, \"bool\"); break;", indent, ins.Result))
 		cg.writeLine(fmt.Sprintf("%s    case 5: strcpy(_buf_%s, \"arr\"); break;", indent, ins.Result))
-		cg.writeLine(fmt.Sprintf("%s    case 6: strcpy(_buf_%s, \"void\"); break;", indent, ins.Result))
+		cg.writeLine(fmt.Sprintf("%s    case 6: strcpy(__buf%s, \"void\"); break;", indent, ins.Result))
+		cg.writeLine(fmt.Sprintf("%s    case 9: strcpy(__buf%s, \"Object\"); break;", indent, ins.Result))
 		cg.writeLine(fmt.Sprintf("%s    default: strcpy(_buf_%s, \"unknown\"); break;", indent, ins.Result))
 		cg.writeLine(fmt.Sprintf("%s}", indent))
 		cg.writeLine(fmt.Sprintf("%s%s = wsk_string_new(_buf_%s);", indent, ins.Result, ins.Result))
@@ -2418,6 +2439,8 @@ func (cg *CodeGenerator) toStringFrom(srcType, v string) string {
 		return fmt.Sprintf("wsk_arr_to_string(%s)", v)
 	case srcType == "dict":
 		return fmt.Sprintf("any_to_string(any_dict(%s))", v)
+	case srcType == "Object":
+		return fmt.Sprintf("wsk_string_new(wsk_object_type_name(%s.value))", v)
 	case srcType == "any" || utils.IsUnionType(srcType):
 		return fmt.Sprintf("any_to_string(%s)", v)
 	}
@@ -2647,6 +2670,8 @@ func (cg *CodeGenerator) anyWrapperFor(wskType string) string {
 		return "any_bool"
 	case "dict", "dict_take":
 		return "any_dict"
+	case "Object":
+		return "any_object"
 	}
 	return "any_int"
 }
@@ -2670,6 +2695,8 @@ func (cg *CodeGenerator) anyGetterFor(wskType string) string {
 		return "any_to_bool"
 	case "dict":
 		return "any_to_dict"
+	case "Object":
+		return "any_to_object"
 	}
 	return "any_to_int"
 }
@@ -2730,6 +2757,8 @@ func (cg *CodeGenerator) arrayElemSizeAndCode(wskType string) (string, int) {
 		return "sizeof(wsk_char)", 7
 	case "dict":
 		return "sizeof(wsk_dict_ref)", 8
+	case "Object":
+		return "sizeof(wsk_Object)", 9
 	}
 	return "sizeof(wsk_any)", 5
 }
@@ -2758,6 +2787,9 @@ func (cg *CodeGenerator) arrayPushCall(arrVar, elemType, elemVar string) (string
 	}
 	if elemType == "bool" {
 		return "wsk_array_push_bool", arrVar + ".value, " + elemVar
+	}
+	if elemType == "Object" {
+		return "wsk_array_push_object", arrVar + ".value, " + elemVar
 	}
 	return "wsk_array_push_any", arrVar + ".value, " + elemVar
 }

@@ -1296,6 +1296,7 @@ func buildLib(projectPath string) {
 		return
 	}
 
+	libObjects, libClasses := exportableObjects(optProg)
 	libProg := &front.Program{
 		Imports:        collectUsedImports(mainProg, im),
 		Functions:      libFunctions,
@@ -1303,8 +1304,8 @@ func buildLib(projectPath string) {
 		GlobalVars:     optProg.GlobalVars,
 		GlobalIncludeC: optProg.GlobalIncludeC,
 		AllFunctions:   nil,
-		Objects:        optProg.Objects,
-		Classes:        optProg.Classes,
+		Objects:        libObjects,
+		Classes:        libClasses,
 	}
 
 	lib := &front.Library{
@@ -2524,6 +2525,30 @@ func collectUsedImports(prog *front.Program, im *front.ImportManager) []*front.I
 		}
 	}
 	return result
+}
+
+// exportableObjects — что из OOP попадает в .wslib.
+// 'object *A' приватен и в библиотеку не пишется. Классы приватны по имени,
+// но едут вместе с экспортируемым объектом: без них его методы не собрать.
+func exportableObjects(prog *front.Program) ([]*front.ObjectDecl, []*front.ClassDecl) {
+	objs := []*front.ObjectDecl{}
+	need := make(map[string]bool)
+	for _, od := range prog.Objects {
+		if od == nil || !od.IsExport {
+			continue
+		}
+		objs = append(objs, od)
+		for _, cn := range od.Classes {
+			need[cn] = true
+		}
+	}
+	classes := []*front.ClassDecl{}
+	for _, cd := range prog.Classes {
+		if cd != nil && need[cd.Name] {
+			classes = append(classes, cd)
+		}
+	}
+	return objs, classes
 }
 
 // collectUsedImportPaths — обход AST: собирает пути импортов, на которые

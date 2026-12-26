@@ -602,6 +602,19 @@ var ErrorCodes = map[string]ErrorCode{
 	"0726": {Code: "0726", Message: "Expected ':' after field name in object instance", Description: "After a field name, ':' and a value are expected.", Tip: "Use: 'Name{field: value}'."},
 	"0727": {Code: "0727", Message: "Duplicate field in object instance", Description: "The same field name appears more than once in an object instance.", Tip: "Remove the duplicate field."},
 	"0728": {Code: "0728", Message: "Expected '}' after object instance fields", Description: "The object instance field list was not closed with '}'.", Tip: "Add '}' after the fields."},
+	// --- 0729-0740: селективный импорт / enum ---
+	"0729": {Code: "0729", Message: "Duplicate selective import", Description: "A module may be imported selectively only once; all names must be listed in a single '{ ... }'.", Tip: "Merge the lists: 'use std/io { sendln(), sendf() }'."},
+	"0730": {Code: "0730", Message: "Expected name in import list", Description: "Inside 'use path { ... }' only names are allowed: object, function, global or enum.", Tip: "Use: 'use some/file { ObjectName, funcName(), globvar, EnumName }'."},
+	"0731": {Code: "0731", Message: "Arguments not allowed in import list", Description: "'()' after a name is only a marker that it is a function; it is not a call.", Tip: "Write 'funcName()' without arguments."},
+	"0732": {Code: "0732", Message: "Invalid qualified object instance", Description: "'{...}' after '.' is only valid as 'module.Object{...}'.", Tip: "Use 'mod.A{}' where A is an object exported by module mod."},
+	"0733": {Code: "0733", Message: "Duplicate name in import list", Description: "The same name appears more than once in one '{ ... }'.", Tip: "Remove the duplicate."},
+	"0734": {Code: "0734", Message: "Expected '}' after import list", Description: "The selective import list was not closed with '}'.", Tip: "Add '}' after the names."},
+	"0735": {Code: "0735", Message: "Expected enum name", Description: "After 'enum' (and optional '*'), a type name is expected.", Tip: "Use: 'enum Name { Val, VAL }' or 'enum *Name { ... }'."},
+	"0736": {Code: "0736", Message: "Expected '{' after enum name", Description: "The enum value list must be opened with '{'.", Tip: "Add '{' after the enum name."},
+	"0737": {Code: "0737", Message: "Expected enum value name", Description: "Enum values are plain identifiers.", Tip: "Use: 'enum Name { Val, VAL }'."},
+	"0738": {Code: "0738", Message: "Duplicate enum value", Description: "The same value name appears more than once in an enum.", Tip: "Remove the duplicate."},
+	"0739": {Code: "0739", Message: "Expected '}' after enum values", Description: "The enum value list was not closed with '}'.", Tip: "Add '}' at the end."},
+	"0740": {Code: "0740", Message: "'enum' only at module level", Description: "Enum types are declared at the top level of a module.", Tip: "Move the declaration outside any function."},
 
 	// ============================================================================
 	// 1500-1599: Semantic errors

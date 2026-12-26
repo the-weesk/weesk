@@ -503,6 +503,7 @@ func (l *Lexer) readIdent() Token {
 		"this":     TOKEN_KEYWORD,
 		"Object":   TOKEN_KEYWORD,
 	}
+	keywords["enum"] = TOKEN_KEYWORD
 	if kwType, ok := keywords[literal]; ok {
 		tokType = kwType
 	}

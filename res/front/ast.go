@@ -50,6 +50,9 @@ const (
 	NODE_OBJECT_FIELD    NodeType = "ObjectField"
 	NODE_CLASS_DECL      NodeType = "ClassDecl"
 	NODE_OBJECT_INSTANCE NodeType = "ObjectInstance"
+	NODE_ENUM_DECL       NodeType = "EnumDecl"
+	NODE_ENUM_VALUE      NodeType = "EnumValue"
+	NODE_IMPORT_ITEM     NodeType = "ImportItem"
 )
 
 type Node interface {
@@ -81,6 +84,7 @@ func (p Position) GetColumn() int { return p.Column }
 
 type Program struct {
 	Position
+	Enums          []*EnumDecl
 	Imports        []*Import
 	Functions      []*Function
 	ErrorDecls     []*ErrorDecl
@@ -99,6 +103,7 @@ func (p *Program) GetType() NodeType { return NODE_PROGRAM }
 
 type Import struct {
 	Position
+	Items []*ImportItem
 	Path  string
 	Alias string
 	All   bool
@@ -760,3 +765,39 @@ type ObjectInstance struct {
 
 func (o *ObjectInstance) GetType() NodeType     { return NODE_OBJECT_INSTANCE }
 func (o *ObjectInstance) GetTypeString() string { return "Object" }
+
+// ============================================================================
+// Enum — номинальный тип с фиксированным набором значений.
+// enum Name { Val, VAL }  /  enum *Name { ... } — приватный.
+// Name — это ТИП (не объект). Значения — только перечисленные имена.
+// ============================================================================
+
+type EnumDecl struct {
+	Position
+	NamePos  Position
+	Name     string
+	IsExport bool
+	Module   string
+	File     string
+	Values   []*EnumValue
+}
+
+func (e *EnumDecl) GetType() NodeType  { return NODE_ENUM_DECL }
+func (e *EnumDecl) GetNameLine() int   { return e.NamePos.Line }
+func (e *EnumDecl) GetNameColumn() int { return e.NamePos.Column }
+
+type EnumValue struct {
+	Position
+	Name string
+}
+
+func (v *EnumValue) GetType() NodeType { return NODE_ENUM_VALUE }
+
+// ImportItem — одно имя в списке селективного импорта.
+type ImportItem struct {
+	Position
+	Name   string
+	IsFunc bool
+}
+
+func (i *ImportItem) GetType() NodeType { return NODE_IMPORT_ITEM }
