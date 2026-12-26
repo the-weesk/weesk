@@ -1178,7 +1178,7 @@ func (p *Pipeline) processTry(try *front.TryStmt, irFn *IRFunction) {
 				Op:         OpErrorMatch,
 				Result:     typeCheckVar,
 				Arg1:       errorVar,
-				Arg2:       p.fullErrorTypePath(clause.TypeName),
+				Arg2:       p.catchMatchPath(clause.TypeName),
 				ReturnType: "bool",
 			})
 			irFn.Instructions = append(irFn.Instructions, IRInstruction{
@@ -1314,7 +1314,7 @@ func (p *Pipeline) processErrorInstance(inst *front.ErrorInstance, irFn *IRFunct
 	irFn.Instructions = append(irFn.Instructions, IRInstruction{
 		Op:         OpErrorNew,
 		Result:     result,
-		Arg1:       p.fullErrorTypePath(inst.TypeName),
+		Arg1:       p.errorInstanceTypePath(inst.TypeName),
 		ReturnType: inst.TypeName,
 	})
 
@@ -1375,6 +1375,39 @@ func (p *Pipeline) fullErrorTypePath(typeName string) string {
 		parent = parentDecl.Parent
 	}
 	return "Error." + strings.Join(path, ".")
+}
+
+// errorInstanceTypePath — строка __type создаваемого экземпляра ошибки.
+// Тег объекта берётся из точки СОЗДАНИЯ: метод объекта A → "Error.XErr[A]",
+// обычная функция → "Error.XErr[*]". Rethrow сохраняет уже зашитый тег.
+func (p *Pipeline) errorInstanceTypePath(typeName string) string {
+	tag := "*"
+	if p.currentObject != nil {
+		tag = p.currentObject.Name
+	}
+	return p.fullErrorTypePath(typeName) + "[" + tag + "]"
+}
+
+// catchMatchPath — строка сравнения для catch:
+//
+//	"XErr"     → "Error.XErr"     (ловит у всех объектов и в функциях)
+//	"A.XErr"   → "Error.XErr[A]"  (только ошибки объекта A), если A — объект
+//	"mod.XErr" → "Error.XErr"     (квалификация модулем, как раньше)
+func (p *Pipeline) catchMatchPath(typeName string) string {
+	base := typeName
+	tag := ""
+	if idx := strings.Index(typeName, "."); idx >= 0 {
+		prefix, rest := typeName[:idx], typeName[idx+1:]
+		if p.objDecls[prefix] != nil {
+			tag = prefix
+			base = rest
+		}
+	}
+	path := p.fullErrorTypePath(base)
+	if tag == "" {
+		return path
+	}
+	return path + "[" + tag + "]"
 }
 
 func (p *Pipeline) processThrow(throw *front.ThrowStmt, irFn *IRFunction) {

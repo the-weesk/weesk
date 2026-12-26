@@ -1,0 +1,1 @@
+! Changed logic error inheritance (Error.XError -> Error.XError[*] or Error.XError[ObjName])
