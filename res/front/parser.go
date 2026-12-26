@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 	"weesk/res/debug"
 	"weesk/res/errors"
 )
@@ -496,27 +495,9 @@ func (p *Parser) parseFunction() *Function {
 	if strings.HasPrefix(comment, "//Deprecated") {
 		deprecated = true
 		rest := strings.TrimPrefix(comment, "//Deprecated")
-		rest = strings.TrimSpace(rest) // убираем пробелы
-
-		if strings.HasPrefix(rest, "tip:") {
-			// Отрезаем "tip:"
-			tipPart := strings.TrimPrefix(rest, "tip:")
-			tipPart = strings.TrimSpace(tipPart)
-			// Убираем кавычки, если они есть
-			tipPart = strings.Trim(tipPart, "\"")
-			deprecatedTip = tipPart
-
-			// Валидация: 1 символ <= 2 байтов (UTF-8)
-			valid := true
-			for _, r := range deprecatedTip {
-				if utf8.RuneLen(r) > 2 {
-					valid = false
-					break
-				}
-			}
-			if !valid {
-				deprecatedTip = ""
-			}
+		rest = strings.TrimSpace(rest)
+		if rest != "" {
+			deprecatedTip = rest
 		}
 	}
 	debug.Debug("Final tip = %q\n", deprecatedTip)

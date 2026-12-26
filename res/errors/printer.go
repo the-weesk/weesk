@@ -22,6 +22,8 @@ import (
 
 var sourceResolver func(path string) []string
 
+const site = "the-weesk.github.io"
+
 // SetSourceResolver — переопределить резолвер (nil = сбросить на дефолт).
 func SetSourceResolver(fn func(path string) []string) {
 	sourceResolver = fn
@@ -82,6 +84,18 @@ func printTip(tip string, width int) {
 
 	pipePrefix := strings.Repeat(" ", width+2) + "|"
 	fmt.Printf("%s %s\n", cli.Colors.Dim(pipePrefix), tip)
+	fmt.Printf("%s\n", cli.Colors.Dim(pipePrefix))
+}
+func printLink(code string, width int) {
+	if code == "" {
+		return
+	}
+	tipArrowPrefix := strings.Repeat(" ", width+1) + ">>> DOCS"
+	fmt.Printf("%s\n", cli.Colors.Colorize(cli.BRIGHT_YELLOW, tipArrowPrefix))
+
+	pipePrefix := strings.Repeat(" ", width+2) + "|"
+	fmt.Printf("%s %s\n", cli.Colors.Dim(pipePrefix), "https://"+site+"/docs/?path=doc&target="+code)
+	fmt.Printf("%s %s\n", cli.Colors.Dim(pipePrefix), "weesk --explain "+code)
 	fmt.Printf("%s\n", cli.Colors.Dim(pipePrefix))
 }
 
@@ -184,6 +198,7 @@ func printDiag(d WeeskError, sourceLines []string, isWarn bool) {
 		tipToPrint = d.CustomTip
 	}
 	printTip(tipToPrint, width)
+	printLink(d.GetCodeInfo().Code, width)
 }
 
 func PrintError(err WeeskError, sourceLines []string) {

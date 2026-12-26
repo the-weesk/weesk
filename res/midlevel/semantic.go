@@ -1952,6 +1952,46 @@ func (sa *SemanticAnalyzer) analyzeCall(call *front.CallExpr) front.Node {
 	}
 
 	targetFunc := sa.resolveFunction(sa.callLookupName(call))
+	// True-OOP: если не нашли как обычную функцию — ищем метод объекта
+	if targetFunc == nil && call.Receiver != "" {
+		var od *front.ObjectDecl
+		// Прототип объекта: A.x()
+		od = sa.objectByName(call.Receiver)
+		// Локальная переменная Object: z.x()
+		if od == nil {
+			if sym := sa.CurrentScope.Resolve(call.Receiver); sym != nil && sym.Type == "Object" {
+				if origin, ok := sa.ObjectOrigin[call.Receiver]; ok && origin != "" {
+					od = sa.objectByName(origin)
+				}
+			}
+		}
+		// this/self внутри метода
+		if od == nil && (call.Receiver == "this" || call.Receiver == "self") && sa.CurrentObject != nil {
+			od = sa.CurrentObject
+		}
+		if od != nil {
+			self := call.Receiver == "self"
+			for _, cn := range od.Classes {
+				cd := sa.classByName(cn)
+				if cd == nil {
+					continue
+				}
+				// self.m() — только из текущего класса
+				if self && cd != sa.CurrentClass {
+					continue
+				}
+				for _, m := range cd.Methods {
+					if m != nil && m.Name == call.Name {
+						targetFunc = m
+						break
+					}
+				}
+				if targetFunc != nil {
+					break
+				}
+			}
+		}
+	}
 	if targetFunc == nil {
 		sa.addError("1518", fmt.Sprintf("Undefined function '%s'", simpleName),
 			call.GetLine(), call.GetColumn(), sa.CurrentFile)
@@ -3439,6 +3479,7 @@ func (sa *SemanticAnalyzer) analyzeMethodCall(call *front.CallExpr) front.Node {
 				call.GetLine(), call.GetColumn(), sa.CurrentFile)
 			return call
 		}
+		sa.warnIfDeprecated(m, call.Name, call.GetLine(), call.GetColumn())
 		sa.analyzeCallArgs(call.Name, call.Args, m, call.GetLine(), call.GetColumn())
 		return call
 	}
@@ -3455,6 +3496,7 @@ func (sa *SemanticAnalyzer) analyzeMethodCall(call *front.CallExpr) front.Node {
 				call.GetLine(), call.GetColumn(), sa.CurrentFile)
 			return call
 		}
+		sa.warnIfDeprecated(m, call.Name, call.GetLine(), call.GetColumn())
 		sa.analyzeCallArgs(call.Name, call.Args, m, call.GetLine(), call.GetColumn())
 		return call
 	}
@@ -3491,8 +3533,23 @@ func (sa *SemanticAnalyzer) analyzeMethodCall(call *front.CallExpr) front.Node {
 			call.GetLine(), call.GetColumn(), sa.CurrentFile)
 		return call
 	}
+	sa.warnIfDeprecated(m, call.Name, call.GetLine(), call.GetColumn())
 	sa.analyzeCallArgs(call.Name, call.Args, m, call.GetLine(), call.GetColumn())
 	return call
+}
+
+// warnIfDeprecated — предупреждение 2006 для вызова устаревшей функции/метода.
+func (sa *SemanticAnalyzer) warnIfDeprecated(fn *front.Function, name string, line, col int) {
+	if fn == nil || !fn.Deprecated || !sa.isUserFile(fn.File) {
+		return
+	}
+	tip := fn.DeprecatedTip
+	if tip == "" {
+		tip = "Check the API, if you can. No advice has been assigned yet."
+	}
+	errors.NewWarningWithTip("2006",
+		fmt.Sprintf("Function '%s' is deprecated", name),
+		line, col, sa.CurrentFile, tip)
 }
 
 // analyzeRef — '&value': только аргумент &-параметра; ссылка на ссылку запрещена.
