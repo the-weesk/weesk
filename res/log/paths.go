@@ -11,7 +11,7 @@ import (
 // CacheRoot возвращает базовый каталог кэша Weesk.
 //
 //	Windows:     %LOCALAPPDATA%\Weesk
-//	Linux/macOS: $XDG_DATA_HOME/skorpion или ~/.local/share/skorpion
+//	Linux/macOS: $XDG_DATA_HOME/weesk или ~/.local/share/weesk
 func CacheRoot() string {
 	if runtime.GOOS == "windows" {
 		base := os.Getenv("LOCALAPPDATA")
@@ -25,10 +25,10 @@ func CacheRoot() string {
 		return filepath.Join(base, "Weesk")
 	}
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
-		return filepath.Join(xdg, "skorpion")
+		return filepath.Join(xdg, "weesk")
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "share", "skorpion")
+	return filepath.Join(home, ".local", "share", "weesk")
 }
 
 // LogsRoot — общий каталог логов: <CacheRoot>/logs

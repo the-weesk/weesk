@@ -1,4 +1,4 @@
-package skpkg
+package wspkg
 
 import (
 	"errors"
@@ -56,8 +56,8 @@ func ConsumerVars(cfg *front.Config) map[string]string {
 	return map[string]string{
 		"name":         cfg.Name,
 		"version":      cfg.Version,
-		"buildOutPath": pick(cfg.BuildOutPath, "bin/"),
-		"testOutPath":  pick(cfg.TestOutPath, "test/"),
+		"buildOutPath": consumerOutDir(cfg.OutFile, "bin/"),
+		"testOutPath":  consumerOutDir(cfg.TestFile, "test/"),
 		"libs":         pick(cfg.LibsDir, "libs/"),
 	}
 }
@@ -91,12 +91,12 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 	manifestPath := filepath.Join(projectDir, manifestFileName)
 	if _, err := os.Stat(manifestPath); err != nil {
 		return nil, fmt.Errorf(
-			"manifest.spc not found in '%s': run 'skorpion put' inside the consumer project", projectDir)
+			"manifest.weesk not found in '%s': run 'weesk put' inside the consumer project", projectDir)
 	}
 	cfg := front.ParseConfig(manifestPath)
 
 	if strings.TrimSpace(opts.PackagePath) == "" {
-		return nil, fmt.Errorf(`no package specified: skorpion put -lib="file.skpkg"`)
+		return nil, fmt.Errorf(`no package specified: weesk put -lib="file.wspkg"`)
 	}
 	pkgPath, err := resolvePackagePath(projectDir, cfg.LibsDir, opts.PackagePath)
 	if err != nil {
@@ -138,7 +138,7 @@ func Install(opts InstallOptions) (*InstallResult, error) {
 		}
 	}
 
-	stage, err := os.MkdirTemp("", "skorpion-pkg-")
+	stage, err := os.MkdirTemp("", "weesk-pkg-")
 	if err != nil {
 		return nil, err
 	}
@@ -415,4 +415,19 @@ func displayPath(projectDir, full string) string {
 		return full
 	}
 	return filepath.ToSlash(rel)
+}
+
+// consumerOutDir — каталог вывода для .wds.
+// В manifest.weesk больше нет пары outName/outPath: только outFile целиком
+// (каталог + имя файла), поэтому каталог выводим из него.
+func consumerOutDir(file, def string) string {
+	file = strings.TrimSpace(file)
+	if file == "" {
+		return def
+	}
+	dir := filepath.ToSlash(filepath.Dir(filepath.FromSlash(file)))
+	if dir == "" || dir == "." {
+		return "./"
+	}
+	return strings.TrimRight(dir, "/") + "/"
 }

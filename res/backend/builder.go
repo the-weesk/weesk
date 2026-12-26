@@ -37,7 +37,7 @@ func (b *Builder) Build(ir *IRProgram) bool {
 	gen := NewCodeGenerator(ir)
 	b.CSource = gen.Generate()
 
-	cFile := filepath.Join(b.Config.OutputDir, "temp_skorpion.c")
+	cFile := filepath.Join(b.Config.OutputDir, "temp_weesk.c")
 	if err := os.WriteFile(cFile, []byte(b.CSource), 0644); err != nil {
 		errors.NewError("0020", fmt.Sprintf("Cannot write C file: %v", err), 0, 0, "")
 		return false
@@ -224,7 +224,7 @@ func (b *Builder) findLocalCompiler() string {
 }
 
 // windowsToWSLPath конвертирует Windows-путь в WSL-путь:
-// "F:\iats\skorpion\bin\temp.c" → "/mnt/f/iats/skorpion/bin/temp.c"
+// "F:\iats\weesk\bin\temp.c" → "/mnt/f/iats/weesk/bin/temp.c"
 func windowsToWSLPath(path string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {

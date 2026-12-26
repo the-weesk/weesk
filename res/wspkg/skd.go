@@ -1,4 +1,4 @@
-package skpkg
+package wspkg
 
 import (
 	"fmt"
@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-// ShiftingEntry — одно правило .skd: "source" -> "destDir/";
+// ShiftingEntry — одно правило .wds: "source" -> "destDir/";
 type ShiftingEntry struct {
 	Source  string
 	DestDir string
@@ -29,7 +29,7 @@ type CCFlagsDirective struct {
 	Column int
 }
 
-// ShiftingFile — весь .skd файл: директивы + правила.
+// ShiftingFile — весь .wds файл: директивы + правила.
 type ShiftingFile struct {
 	Directives []CCFlagsDirective
 	Entries    []ShiftingEntry
@@ -65,7 +65,7 @@ const (
 func ClassifyExtension(name string) ExtensionClass {
 	ext := strings.ToLower(path.Ext(name))
 	switch ext {
-	case ".c", ".h", ".a", ".sk", ".txt", ".md":
+	case ".c", ".h", ".a", ".sk", ".wsk", ".txt", ".md":
 		return ExtStandard
 	case ".hpp", ".cpp", ".cc", ".o", ".lib", ".so", ".dylib":
 		return ExtWarn
@@ -79,7 +79,7 @@ func IsStandardExtension(name string) bool {
 	return ClassifyExtension(name) == ExtStandard
 }
 
-// ParseShiftingFile читает и полностью валидирует .skd.
+// ParseShiftingFile читает и полностью валидирует .wds.
 func ParseShiftingFile(filePath string) (*ShiftingFile, error) {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
@@ -88,9 +88,9 @@ func ParseShiftingFile(filePath string) (*ShiftingFile, error) {
 	return ParseShifting(string(data), filePath)
 }
 
-// ParseShifting разбирает содержимое .skd.
+// ParseShifting разбирает содержимое .wds.
 func ParseShifting(src, file string) (*ShiftingFile, error) {
-	p := &skdParser{src: src, file: file, line: 1, col: 1}
+	p := &wdsParser{src: src, file: file, line: 1, col: 1}
 
 	var directives []CCFlagsDirective
 	var entries []ShiftingEntry
@@ -146,7 +146,7 @@ func ParseShifting(src, file string) (*ShiftingFile, error) {
 		if !strings.HasSuffix(dest, "/") {
 			return nil, fmt.Errorf(
 				"%s:%d:%d: destination '%s' must be a directory ending with '/' "+
-					"(a .skd script cannot rename files)", file, line, col, dest)
+					"(a .wds script cannot rename files)", file, line, col, dest)
 		}
 		if err := ValidateOutPattern(dest); err != nil {
 			return nil, fmt.Errorf("%s:%d:%d: %w", file, line, col, err)
@@ -327,9 +327,9 @@ func varSkeleton(s string) string {
 	}
 }
 
-// ── лексер .skd ─────────────────────────────────────────────────────────────
+// ── лексер .wds ─────────────────────────────────────────────────────────────
 
-type skdParser struct {
+type wdsParser struct {
 	src  string
 	file string
 	off  int
@@ -337,9 +337,9 @@ type skdParser struct {
 	col  int
 }
 
-func (p *skdParser) eof() bool { return p.off >= len(p.src) }
+func (p *wdsParser) eof() bool { return p.off >= len(p.src) }
 
-func (p *skdParser) peek() rune {
+func (p *wdsParser) peek() rune {
 	if p.eof() {
 		return 0
 	}
@@ -347,7 +347,7 @@ func (p *skdParser) peek() rune {
 	return r
 }
 
-func (p *skdParser) advance() rune {
+func (p *wdsParser) advance() rune {
 	if p.eof() {
 		return 0
 	}
@@ -362,7 +362,7 @@ func (p *skdParser) advance() rune {
 	return r
 }
 
-func (p *skdParser) skipTrivia() {
+func (p *wdsParser) skipTrivia() {
 	for !p.eof() {
 		r := p.peek()
 		if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
@@ -379,7 +379,7 @@ func (p *skdParser) skipTrivia() {
 	}
 }
 
-func (p *skdParser) literal(s string) error {
+func (p *wdsParser) literal(s string) error {
 	line, col := p.line, p.col
 	for _, want := range s {
 		if p.eof() || p.peek() != want {
@@ -390,7 +390,7 @@ func (p *skdParser) literal(s string) error {
 	return nil
 }
 
-func (p *skdParser) quotedString() (string, error) {
+func (p *wdsParser) quotedString() (string, error) {
 	line, col := p.line, p.col
 	if p.peek() != '"' {
 		return "", fmt.Errorf("%s:%d:%d: expected a quoted string", p.file, line, col)
@@ -429,7 +429,7 @@ func (p *skdParser) quotedString() (string, error) {
 }
 
 // parseDirective разбирает #name ("...", "...").
-func (p *skdParser) parseDirective() (CCFlagsDirective, error) {
+func (p *wdsParser) parseDirective() (CCFlagsDirective, error) {
 	line, col := p.line, p.col
 	if p.peek() != '#' {
 		return CCFlagsDirective{}, fmt.Errorf("%s:%d:%d: expected '#'", p.file, line, col)
@@ -465,7 +465,7 @@ func (p *skdParser) parseDirective() (CCFlagsDirective, error) {
 }
 
 // identifier читает имя (буквы + цифры + '_').
-func (p *skdParser) identifier() (string, error) {
+func (p *wdsParser) identifier() (string, error) {
 	line, col := p.line, p.col
 	var b strings.Builder
 	for !p.eof() {
@@ -489,7 +489,7 @@ func (p *skdParser) identifier() (string, error) {
 }
 
 // stringArray читает ("...", "...").
-func (p *skdParser) stringArray() ([]string, error) {
+func (p *wdsParser) stringArray() ([]string, error) {
 	line, col := p.line, p.col
 	if p.peek() != '(' {
 		return nil, fmt.Errorf("%s:%d:%d: expected '('", p.file, line, col)

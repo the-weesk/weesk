@@ -35,7 +35,7 @@ func (r *ModuleResolver) Resolve(path string) (string, bool, bool) {
 	var found bool
 
 	// 2. Ищем локально относительно BaseDir
-	localPath := filepath.Join(r.BaseDir, path+".sk")
+	localPath := filepath.Join(r.BaseDir, path+".wsk")
 	if _, err := os.Stat(localPath); err == nil {
 		fullPath = localPath
 		found = true
@@ -46,7 +46,7 @@ func (r *ModuleResolver) Resolve(path string) (string, bool, bool) {
 		parts := strings.Split(path, "/")
 		for i := 1; i <= len(parts); i++ {
 			subPath := filepath.Join(parts[:i]...)
-			testPath := filepath.Join(r.BaseDir, subPath, path+".sk")
+			testPath := filepath.Join(r.BaseDir, subPath, path+".wsk")
 			if _, err := os.Stat(testPath); err == nil {
 				fullPath = testPath
 				found = true

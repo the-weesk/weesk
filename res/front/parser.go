@@ -1746,7 +1746,7 @@ func (p *Parser) parseAssignmentOrCall() Node {
 		fieldName := p.peek.Literal
 		p.advance()
 		if p.peek.Type == TOKEN_LPAREN {
-			if name == "this" || name == "self" {
+			if name == "this" || name == "self" || p.objectNames[name] {
 				args := p.parseArgList()
 				if args == nil {
 					return nil

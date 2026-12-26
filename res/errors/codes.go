@@ -25,15 +25,15 @@ var ErrorCodes = map[string]ErrorCode{
 	"0010": {
 		Code:        "0010",
 		Message:     "Cannot read config file",
-		Description: "The manifest.spc file could not be read. It might be missing, or the path is wrong.",
-		Tip:         "Check that manifest.spc exists in the project root and is readable.",
-		Example:     "Project dir should contain: manifest.spc",
+		Description: "The manifest.weesk file could not be read. It might be missing, or the path is wrong.",
+		Tip:         "Check that manifest.weesk exists in the project root and is readable.",
+		Example:     "Project dir should contain: manifest.weesk",
 	},
 	"0011": {
 		Code:        "0011",
 		Message:     "File not found",
 		Description: "The specified source file could not be found.",
-		Tip:         "Check that the file path in manifest.spc (main=...) is correct.",
+		Tip:         "Check that the file path in manifest.weesk (main=...) is correct.",
 	},
 	"0012": {
 		Code:        "0012",
@@ -52,7 +52,7 @@ var ErrorCodes = map[string]ErrorCode{
 		Code:        "0022",
 		Message:     "Cannot create output directory",
 		Description: "Failed to create the build output directory.",
-		Tip:         "Check permissions and the buildOutPath in manifest.spc.",
+		Tip:         "Check permissions and the buildOutPath in manifest.weesk.",
 	},
 
 	// ============================================================================
@@ -487,7 +487,7 @@ var ErrorCodes = map[string]ErrorCode{
 	"0650": {Code: "0650", Message: "Expected key in dict literal", Description: "Inside a dict literal '{...}', keys must be identifiers.", Tip: "Use: '{name: \"Bob\", age: 30}'."},
 	"0651": {Code: "0651", Message: "Expected ':' after key", Description: "After a dict key, ':' and a value are expected.", Tip: "Use: '{name: \"Bob\"}'."},
 	"0652": {Code: "0652", Message: "Expected '}' in dict literal", Description: "The dict literal was not closed with '}'.", Tip: "Add '}' at the end."},
-	"0653": {Code: "0653", Message: "Config error", Description: "manifest.spc could not be parsed.", Tip: "Check the manifest.spc syntax (key[value] pairs)."},
+	"0653": {Code: "0653", Message: "Config error", Description: "manifest.weesk could not be parsed.", Tip: "Check the manifest.weesk syntax (key[value] pairs)."},
 
 	// --- 0650-0664: Async / notready ---
 	"0654": {
@@ -728,18 +728,18 @@ var ErrorCodes = map[string]ErrorCode{
 	// ============================================================================
 	// 3100-3199: Libraries
 	// ============================================================================
-	"3100": {Code: "3100", Message: "Cannot read library file", Description: "The .wsklib file could not be read. It might be corrupted or have wrong permissions.", Tip: "Re-copy the .wsklib file, or rebuild it with 'weesk build-lib'."},
-	"3101": {Code: "3101", Message: "Library not found", Description: "The library was not found in the configured libs directory.", Tip: "Check the path and that libs[\"path/\"] in manifest.spc points to the right folder."},
-	"3102": {Code: "3102", Message: "Multiple library versions", Description: "Multiple .wsklib files found in the library directory, but no @version was specified.", Tip: "Specify the version: 'use lib:author/name@1.0.0'."},
-	"3103": {Code: "3103", Message: "Library version mismatch", Description: "The version in the import path doesn't match the version inside the .wsklib file.", Tip: "Check the version in the import path and the file name."},
-	"3104": {Code: "3104", Message: "Cannot write .wsklib", Description: "Failed to write the library file. Check write permissions.", Tip: "Check write permissions for the output directory."},
+	"3100": {Code: "3100", Message: "Cannot read library file", Description: "The .wslib file could not be read. It might be corrupted or have wrong permissions.", Tip: "Re-copy the .wslib file, or rebuild it with 'weesk build-lib'."},
+	"3101": {Code: "3101", Message: "Library not found", Description: "The library was not found in the configured libs directory.", Tip: "Check the path and that libs[\"path/\"] in manifest.weesk points to the right folder."},
+	"3102": {Code: "3102", Message: "Multiple library versions", Description: "Multiple .wslib files found in the library directory, but no @version was specified.", Tip: "Specify the version: 'use lib:author/name@1.0.0'."},
+	"3103": {Code: "3103", Message: "Library version mismatch", Description: "The version in the import path doesn't match the version inside the .wslib file.", Tip: "Check the version in the import path and the file name."},
+	"3104": {Code: "3104", Message: "Cannot write .wslib", Description: "Failed to write the library file. Check write permissions.", Tip: "Check write permissions for the output directory."},
 	"3105": {Code: "3105", Message: "Library has no exportable functions", Description: "The library project has no functions marked as exportable.", Tip: "Remove '*' from function signatures to make them exportable."},
 	"3106": {Code: "3106", Message: "Invalid library spec", Description: "The library path is malformed. Expected format: 'lib:author/name[@version]'.", Tip: "Use: 'use lib:author/name@1.0.0'."},
 	"3107": {Code: "3107", Message: "Library dependency not imported", Description: "The library requires a dependency that is not imported in the current project.", Tip: "Add 'use lib:...' for the dependency BEFORE the library that needs it."},
-	"3108": {Code: "3108", Message: "Library has no authors", Description: "A library must declare at least one author in manifest.spc.", Tip: "Add authors[(\"your-name\")] to manifest.spc."},
-	"3109": {Code: "3109", Message: "Library author mismatch", Description: "The author in the import path doesn't match the author declared inside the .wsklib file.", Tip: "Check that the library is placed in the correct author directory."},
-	"3110": {Code: "3110", Message: "Not a .wsklib file", Description: "The file is not a valid Weesk library. Magic bytes 'WSKB' not found at the start.", Tip: "Check that the file is really a .wsklib built by 'weesk build-lib'."},
-	"3111": {Code: "3111", Message: "Library must have a name", Description: "A library project must declare `name[\"...\"]` in manifest.spc.", Tip: "Add name[\"your-lib\"] to manifest.spc."},
+	"3108": {Code: "3108", Message: "Library has no authors", Description: "A library must declare at least one author in manifest.weesk.", Tip: "Add authors[(\"your-name\")] to manifest.weesk."},
+	"3109": {Code: "3109", Message: "Library author mismatch", Description: "The author in the import path doesn't match the author declared inside the .wslib file.", Tip: "Check that the library is placed in the correct author directory."},
+	"3110": {Code: "3110", Message: "Not a .wslib file", Description: "The file is not a valid Weesk library. Magic bytes 'WSLB' not found at the start.", Tip: "Check that the file is really a .wslib built by 'weesk build-lib'."},
+	"3111": {Code: "3111", Message: "Library must have a name", Description: "A library project must declare `name[\"...\"]` in manifest.weesk.", Tip: "Add name[\"your-lib\"] to manifest.weesk."},
 
 	// ============================================================================
 	// 3200-3299: Zig toolchain

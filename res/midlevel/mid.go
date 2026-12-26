@@ -6,7 +6,7 @@ import "weesk/res/front"
 //
 // Удалено:
 //   - SemCheck()   — не вызывается нигде; semantic запускается напрямую
-//                    из skorpion.go::buildProject.
+//                    из weesk.go::buildProject.
 //   - поле Semantic — дублировало Program; Optimizer его не использует.
 //   - GetProgram()  — не вызывается.
 type MidLevel struct {

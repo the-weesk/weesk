@@ -1,4 +1,4 @@
-package skpkg
+package wspkg
 
 import (
 	"fmt"
@@ -53,15 +53,15 @@ func Pack(opts PackOptions) (*PackResult, error) {
 
 	manifestPath := filepath.Join(projectDir, manifestFileName)
 	if _, err := os.Stat(manifestPath); err != nil {
-		return nil, fmt.Errorf("manifest.spc not found in '%s'", projectDir)
+		return nil, fmt.Errorf("manifest.weesk not found in '%s'", projectDir)
 	}
 	cfg := front.ParseConfig(manifestPath)
 
 	if cfg.Name == "" {
-		return nil, fmt.Errorf("manifest.spc: 'name' is required to build a package")
+		return nil, fmt.Errorf("manifest.weesk: 'name' is required to build a package")
 	}
 	if len(cfg.Authors) == 0 {
-		return nil, fmt.Errorf("manifest.spc: 'authors' is required to build a package: authors[(\"your-name\")]")
+		return nil, fmt.Errorf("manifest.weesk: 'authors' is required to build a package: authors : [\"your-name\"]")
 	}
 	if cfg.Version == "" {
 		cfg.Version = "0.0.0"
@@ -70,11 +70,11 @@ func Pack(opts PackOptions) (*PackResult, error) {
 		{"name", cfg.Name}, {"version", cfg.Version}, {"authors[0]", cfg.Authors[0]},
 	} {
 		if err := CheckIdentifier(id.value); err != nil {
-			return nil, fmt.Errorf("manifest.spc: %s: %w", id.label, err)
+			return nil, fmt.Errorf("manifest.weesk: %s: %w", id.label, err)
 		}
 	}
 
-	builtDir := cfg.BuildOutPath
+	builtDir := consumerOutDir(cfg.OutFile, "bin/")
 	if strings.TrimSpace(builtDir) == "" {
 		builtDir = "bin/"
 	}
@@ -94,14 +94,14 @@ func Pack(opts PackOptions) (*PackResult, error) {
 	var sf *ShiftingFile
 	if cfg.Shifting != "" {
 		rel := path.Clean(filepath.ToSlash(cfg.Shifting))
-		skdPath, err := SafeJoin(projectDir, rel)
+		wdsPath, err := SafeJoin(projectDir, rel)
 		if err != nil {
 			return nil, fmt.Errorf("shifting[\"%s\"]: %w", cfg.Shifting, err)
 		}
 		if err := EnsureNoSymlinks(projectDir, rel); err != nil {
 			return nil, fmt.Errorf("shifting[\"%s\"]: %w", cfg.Shifting, err)
 		}
-		sf, err = ParseShiftingFile(skdPath)
+		sf, err = ParseShiftingFile(wdsPath)
 		if err != nil {
 			return nil, err
 		}
@@ -243,7 +243,7 @@ func findBuiltLibrary(dir, name, version, author string, logf func(string)) (str
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", nil, fmt.Errorf(
-			"cannot read build directory '%s': %w (run 'skorpion build-lib' first)", dir, err)
+			"cannot read build directory '%s': %w (run 'weesk build-lib' first)", dir, err)
 	}
 
 	var matches []string
@@ -268,7 +268,7 @@ func findBuiltLibrary(dir, name, version, author string, logf func(string)) (str
 	switch len(matches) {
 	case 0:
 		return "", nil, fmt.Errorf(
-			"no built library %s/%s@%s found in '%s' — run 'skorpion build-lib' first",
+			"no built library %s/%s@%s found in '%s' — run 'weesk build-lib' first",
 			author, name, version, dir)
 	case 1:
 		return matches[0], libs[0], nil

@@ -1097,8 +1097,8 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("")
 	cg.writeLine("wsk_Object wsk_object_value_copy(wsk_Object v) { wsk_Object r; r.value = wsk_object_deep_copy(v.value); r.__is_null = v.__is_null; return r; }")
 	cg.writeLine("wsk_Object wsk_object_deref_copy(wsk_Object* p) { return p ? wsk_object_value_copy(*p) : WSK_NULL_Object; }")
-	cg.writeLine("sk_any any_object(wsk_Object v) { sk_any a; if (v.__is_null) { a.type = 6; a.prec = -1; a.__is_null = 1; a.data.p = NULL; return a; } a.type = 9; a.prec = -1; a.__is_null = 0; a.data.p = wsk_object_deep_copy(v.value); return a; }")
-	cg.writeLine("wsk_Object any_to_object(sk_any a) { if (a.type == 9 && a.data.p) { return wsk_object_new(wsk_object_deep_copy((WskObject*)a.data.p)); } return WSK_NULL_Object; }")
+	cg.writeLine("wsk_any any_object(wsk_Object v) { wsk_any a; if (v.__is_null) { a.type = 6; a.prec = -1; a.__is_null = 1; a.data.p = NULL; return a; } a.type = 9; a.prec = -1; a.__is_null = 0; a.data.p = wsk_object_deep_copy(v.value); return a; }")
+	cg.writeLine("wsk_Object any_to_object(wsk_any a) { if (a.type == 9 && a.data.p) { return wsk_object_new(wsk_object_deep_copy((WskObject*)a.data.p)); } return WSK_NULL_Object; }")
 	cg.writeLine("void wsk_any_free(wsk_any* a) {")
 	cg.writeLine("    if (a->type == 1 && a->data.s) { free(a->data.s); a->data.s = NULL; }")
 	cg.writeLine("    else if (a->type == 5 && a->data.p) { wsk_array_deep_free((wsk_array*)a->data.p); a->data.p = NULL; }")
@@ -2873,7 +2873,7 @@ func GenerateConfigC(cfg *front.Config) string {
 		return ""
 	}
 	var sb strings.Builder
-	sb.WriteString("// Generated from manifest.spc\n")
+	sb.WriteString("// Generated from manifest.weesk\n")
 	sb.WriteString("static wsk_dict* __wsk__config_dict = NULL;\n")
 	sb.WriteString("static void __wsk__config_cleanup(void) {\n")
 	sb.WriteString("    if (__wsk__config_dict) { wsk_dict_deep_free(__wsk__config_dict); __wsk__config_dict = NULL; }\n")

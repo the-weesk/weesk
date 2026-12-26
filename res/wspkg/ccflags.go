@@ -1,4 +1,4 @@
-package skpkg
+package wspkg
 
 import (
 	"encoding/json"

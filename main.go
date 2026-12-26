@@ -83,7 +83,7 @@ func main() {
 			break
 		}
 	}
-	cfg := readManifestLight(filepath.Join(projectPath, "manifest.spc"))
+	cfg := readManifestLight(filepath.Join(projectPath, "manifest.weesk"))
 
 	if isNoLogCommand(os.Args[1:]) {
 		log.StartReadOnly(cfg.Name, cfg.Version, projectPath)

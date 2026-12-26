@@ -659,7 +659,7 @@ static sk_dict* __sk__net_http(const char* method, const char* url,
     size_t bodyoff = headlen + seplen;
     if (bodyoff > resplen) bodyoff = resplen;
 
-    sk_any te = sk_dict_get(hdr, SK_LITERAL("transfer-encoding"));
+    wsk_any te = sk_dict_get(hdr, SK_LITERAL("transfer-encoding"));
     int chunked = (te.type == 1 && te.data.s && strstr(te.data.s, "chunked") != NULL);
 
     size_t outlen = 0;

@@ -17,20 +17,20 @@ sk_array* __sk__arrays_copy(sk_array* src) {
     return sk_array_deep_copy(src);
 }
 
-// Извлекает sk_any из элемента по индексу, независимо от elem_type.
+// Извлекает wsk_any из элемента по индексу, независимо от elem_type.
 // Используется для универсальных операций (find, set, insert, proem, add).
 sk_any __sk__arrays_get_any(sk_array* a, int idx) {
     if (!a || idx < 0 || idx >= a->length) return any_null();
     void* p = sk_array_get(a, idx);
     if (!p) return any_null();
-    sk_any r; r.prec = -1; r.__is_null = 0;
+    wsk_any r; r.prec = -1; r.__is_null = 0;
     switch (a->elem_type) {
         case 0: { sk_int* v = (sk_int*)p; if (v->__is_null) return any_null(); r.type = 0; r.data.i = v->value; return r; }
         case 1: { sk_string* v = (sk_string*)p; if (v->__is_null) return any_null(); r.type = 1; r.data.s = v->value; return r; }
         case 2: { sk_float* v = (sk_float*)p; if (v->__is_null) return any_null(); r.type = 2; r.prec = v->prec; r.data.f = v->value; return r; }
         case 3: { sk_double* v = (sk_double*)p; if (v->__is_null) return any_null(); r.type = 3; r.prec = v->prec; r.data.d = v->value; return r; }
         case 4: { sk_bool* v = (sk_bool*)p; if (v->__is_null) return any_null(); r.type = 4; r.data.b = v->value; return r; }
-        case 5: { sk_any* v = (sk_any*)p; return *v; }
+        case 5: { wsk_any* v = (wsk_any*)p; return *v; }
         case 6: { sk_arr* v = (sk_arr*)p; if (v->__is_null) return any_null(); r.type = 5; r.data.p = v->value; return r; }
         case 7: { sk_char* v = (sk_char*)p; r.type = 7; r.data.i = (int)(*v); return r; }
         case 8: { sk_dict_ref* v = (sk_dict_ref*)p; if (v->__is_null) return any_null(); r.type = 8; r.data.p = v->value; return r; }
@@ -60,8 +60,8 @@ int find(arr source, any pattern) {
     if (source.__is_null || !source.value) return sk_int_new(-1);
     int n = source.value->length;
     for (int i = 0; i < n; i++) {
-        sk_any cur = __sk__arrays_get_any(source.value, i);
-        sk_bool eq = sk_any_eq(cur, pattern);
+        wsk_any cur = __sk__arrays_get_any(source.value, i);
+        sk_bool eq = wsk_any_eq(cur, pattern);
         if (!eq.__is_null && eq.value) return sk_int_new(i);
     }
     return sk_int_new(-1);
@@ -76,7 +76,7 @@ int find(arr source, any pattern) {
 arr add(arr source, any value) {
   includeC ~~~
     // Результат всегда гетерогенный (any), как и все остальные функции.
-    sk_array* out = sk_array_new(sizeof(sk_any), 5);
+    sk_array* out = sk_array_new(sizeof(wsk_any), 5);
     if (!source.__is_null && source.value) {
         int n = source.value->length;
         for (int i = 0; i < n; i++) {
@@ -94,7 +94,7 @@ arr proem(arr source, any value) {
     sk_array* src = source.__is_null ? NULL : source.value;
     int n = src ? src->length : 0;
 
-    sk_array* out = sk_array_new(sizeof(sk_any), 5);
+    sk_array* out = sk_array_new(sizeof(wsk_any), 5);
     sk_array_push_any(out, value);
     for (int i = 0; i < n; i++) {
         sk_array_push_any(out, __sk__arrays_get_any(src, i));
@@ -117,7 +117,7 @@ arr insert(arr source, int id, any value) {
         sk_throw(err, "<builtin:std/arrays>", 110, 5);
     }
 
-    sk_array* out = sk_array_new(sizeof(sk_any), 5);
+    sk_array* out = sk_array_new(sizeof(wsk_any), 5);
     for (int i = 0; i < idx; i++) {
         sk_array_push_any(out, __sk__arrays_get_any(src, i));
     }
@@ -147,7 +147,7 @@ arr set(arr source, int id, any value) {
         sk_throw(err, "<builtin:std/arrays>", 130, 5);
     }
 
-    sk_array* out = sk_array_new(sizeof(sk_any), 5);
+    sk_array* out = sk_array_new(sizeof(wsk_any), 5);
     for (int i = 0; i < n; i++) {
         if (i == idx) {
             sk_array_push_any(out, value);
@@ -169,7 +169,7 @@ arr pop(arr source) {
     sk_array* src = source.__is_null ? NULL : source.value;
     int n = src ? src->length : 0;
 
-    sk_array* out = sk_array_new(sizeof(sk_any), 5);
+    sk_array* out = sk_array_new(sizeof(wsk_any), 5);
     for (int i = 0; i < n - 1; i++) {
         sk_array_push_any(out, __sk__arrays_get_any(src, i));
     }
@@ -191,7 +191,7 @@ arr erase(arr source, int id) {
         sk_throw(err, "<builtin:std/arrays>", 165, 5);
     }
 
-    sk_array* out = sk_array_new(sizeof(sk_any), 5);
+    sk_array* out = sk_array_new(sizeof(wsk_any), 5);
     for (int i = 0; i < n; i++) {
         if (i == idx) continue;
         sk_array_push_any(out, __sk__arrays_get_any(src, i));
@@ -257,7 +257,7 @@ arr cut(arr source, int start, int end) {
         sk_throw(err, "<builtin:std/arrays>", 225, 5);
     }
 
-    sk_array* out = sk_array_new(sizeof(sk_any), 5);
+    sk_array* out = sk_array_new(sizeof(wsk_any), 5);
     for (int i = s; i <= e; i++) {
         sk_array_push_any(out, __sk__arrays_get_any(src, i));
     }
@@ -268,7 +268,7 @@ arr cut(arr source, int start, int end) {
 
 arr combine(arr first, arr second) {
   includeC ~~~
-    sk_array* out = sk_array_new(sizeof(sk_any), 5);
+    sk_array* out = sk_array_new(sizeof(wsk_any), 5);
 
     if (!first.__is_null && first.value) {
         for (int i = 0; i < first.value->length; i++) {
@@ -298,8 +298,8 @@ arr[arr] slice(arr source, int id) {
         sk_throw(err, "<builtin:std/arrays>", 260, 5);
     }
 
-    sk_array* left = sk_array_new(sizeof(sk_any), 5);
-    sk_array* right = sk_array_new(sizeof(sk_any), 5);
+    sk_array* left = sk_array_new(sizeof(wsk_any), 5);
+    sk_array* right = sk_array_new(sizeof(wsk_any), 5);
 
     for (int i = 0; i <= idx; i++) {
         sk_array_push_any(left, __sk__arrays_get_any(src, i));

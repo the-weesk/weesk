@@ -6,7 +6,7 @@
 //
 // Теперь `debug` самодостаточен: ANSI-константы — локальные, цветность
 // управляется через `SetColored` (вызывается из `cli` при `--uncolored`
-// / `skorpion color false` / `NO_COLOR`).
+// / `weesk color false` / `NO_COLOR`).
 package debug
 
 import (
@@ -30,7 +30,7 @@ var (
 	IsDevMode = false
 
 	// colored — рисовать ли ANSI-цвета в консоли. Синхронизируется с
-	// cli.Colors.Enabled через SetColored (см. cli/actions.go, skorpion.go).
+	// cli.Colors.Enabled через SetColored (см. cli/actions.go, weesk.go).
 	colored = true
 )
 

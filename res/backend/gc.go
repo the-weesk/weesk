@@ -476,7 +476,7 @@ func (gc *GCAnalyzer) callReturnsOwned(cName string) bool {
 	if owned, ok := gc.IR.CFunctionOwnership[cName]; ok {
 		return owned
 	}
-	// Потом — .sk-функцию
+	// Потом — .wsk-функцию
 	for _, fn := range gc.IR.Functions {
 		if fn.CName == cName {
 			return fn.ReturnsOwned

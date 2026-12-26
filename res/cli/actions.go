@@ -51,7 +51,7 @@ func HandleEditProfile(args []string, osName string) {
 
 func HandleSetProfile(args []string, osName string) {
 	if len(args) < 2 {
-		fmt.Println(Colors.Warning("Usage: skorpion set-" + osName + "-profile NAME"))
+		fmt.Println(Colors.Warning("Usage: weesk set-" + osName + "-profile NAME"))
 		return
 	}
 
@@ -67,7 +67,7 @@ func HandleSetProfile(args []string, osName string) {
 
 func HandleDeleteProfile(args []string, osName string) {
 	if len(args) < 2 {
-		fmt.Println(Colors.Warning("Usage: skorpion del-" + osName + "-profile NAME"))
+		fmt.Println(Colors.Warning("Usage: weesk del-" + osName + "-profile NAME"))
 		return
 	}
 
@@ -99,7 +99,7 @@ func HandleCurrentProfile(osName string) {
 func parseProfileArgs(args []string, osName, verb string) (string, string, error) {
 	if len(args) < 4 {
 		return "", "", fmt.Errorf(
-			"usage: skorpion %s-%s-profile NAME : PATH", verb, osName)
+			"usage: weesk %s-%s-profile NAME : PATH", verb, osName)
 	}
 
 	sep := -1
@@ -137,7 +137,7 @@ var (
 
 func HandleColor(args []string) {
 	if len(args) < 2 {
-		fmt.Println(Colors.Warning("Usage: skorpion color [true|false|toggle]"))
+		fmt.Println(Colors.Warning("Usage: weesk color [true|false|toggle]"))
 		return
 	}
 
@@ -170,7 +170,7 @@ func HandleColor(args []string) {
 
 func HandleUpdates(args []string) {
 	if len(args) < 2 {
-		fmt.Println(Colors.Warning("Usage: skorpion updates [true|false|toggle]"))
+		fmt.Println(Colors.Warning("Usage: weesk updates [true|false|toggle]"))
 		return
 	}
 

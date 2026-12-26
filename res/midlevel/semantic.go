@@ -16,7 +16,7 @@ type SemanticAnalyzer struct {
 	CurrentFunction *front.Function
 	CurrentFile     string
 	Program         *front.Program
-	Errors          []errors.WskError
+	Errors          []errors.WeeskError
 	ImportedFuncs   map[string]*front.Function
 	ImportManager   *front.ImportManager
 	ErrorTypes      map[string]*front.ErrorDecl
@@ -1075,12 +1075,14 @@ func (sa *SemanticAnalyzer) analyzeExpressionAndGetType(expr front.Node) string 
 }
 
 func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
+	// === True-OOP: self.field запрещён ===
 	if assign.Name == "self" {
 		sa.addError("1580",
 			"'self.' is only for methods of the current class — use 'this.' for fields",
 			assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
 		return assign
 	}
+	// === True-OOP: this.field = ... ===
 	if assign.Name == "this" {
 		if sa.CurrentObject == nil {
 			sa.addError("1584", "'this' is only available inside a class method",
@@ -1090,17 +1092,21 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 		sa.checkObjectFieldWrite(sa.CurrentObject, assign, false)
 		return assign
 	}
+	// === True-OOP: прототип объекта, A.field = ... ===
 	if od := sa.objectByName(assign.Name); od != nil {
 		sa.checkObjectFieldWrite(od, assign, false)
 		return assign
 	}
+	// === True-OOP: &-параметр read-only ===
 	if sa.RefVars[assign.Name] {
 		sa.addError("1598",
 			fmt.Sprintf("Cannot assign to reference parameter '%s' — references are read-only", assign.Name),
 			assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
 		return assign
 	}
-	if osym := sa.CurrentScope.Resolve(assign.Name); osym != nil && osym.Type == "Object" && assign.Field != "" {
+	// === True-OOP: z.field, где z: Object ===
+	if osym := sa.CurrentScope.Resolve(assign.Name); osym != nil &&
+		osym.Type == "Object" && assign.Field != "" {
 		od := sa.objectByName(sa.ObjectOrigin[assign.Name])
 		if od == nil {
 			sa.addError("1585",
@@ -1112,6 +1118,7 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 		sa.checkObjectFieldWrite(od, assign, osym.IsConst)
 		return assign
 	}
+
 	sym := sa.CurrentScope.Resolve(assign.Name)
 	if sym == nil {
 		sa.addError("1508", fmt.Sprintf("Undefined variable '%s'", assign.Name),
@@ -1134,14 +1141,12 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 				assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
 			return assign
 		}
-
 		indexType := sa.getNodeType(assign.Index)
 		if indexType != "int" && indexType != "string" && indexType != "" {
 			sa.addError("1570",
 				fmt.Sprintf("Array index must be int, got '%s'", indexType),
 				assign.Index.GetLine(), assign.Index.GetColumn(), sa.CurrentFile)
 		}
-
 		if assign.Op != "" && assign.Op != "=" {
 			sa.checkCompoundAssignOp(assign, sym.Type, assign.Expr)
 		} else {
@@ -1160,7 +1165,6 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 					assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
 			}
 		}
-
 		sa.analyzeNode(assign.Index)
 		sa.analyzeNode(assign.Expr)
 		return assign
@@ -1200,11 +1204,9 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 			assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
 		return assign
 	}
-
 	if assign.Expr == nil {
 		return assign
 	}
-
 	if assign.Op != "" && assign.Op != "=" {
 		sa.checkCompoundAssignOp(assign, sym.Type, assign.Expr)
 		sa.analyzeNode(assign.Expr)
@@ -1212,6 +1214,8 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 	}
 
 	exprType := sa.analyzeExpressionAndGetType(assign.Expr)
+
+	// === True-OOP: Object — просто переменная, происхождение отслеживаем ===
 	if sym.Type == "Object" {
 		if exprType != "Object" && exprType != "void" && exprType != "" {
 			sa.addError("1510",
@@ -1223,8 +1227,21 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 		sa.ObjectOrigin[assign.Name] = sa.exprOrigin(assign.Expr)
 		return assign
 	}
-	if utils.IsUnionType(sym.Type) {
 
+	if utils.IsUnionType(sym.Type) {
+		if exprType == "void" {
+			sym.CurrentType = ""
+			return assign
+		}
+		if !utils.IsTypeInUnion(sym.Type, exprType) {
+			sa.addError("0612",
+				fmt.Sprintf("Type '%s' is not in union '%s'", exprType, sym.Type),
+				assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+			return assign
+		}
+		sym.CurrentType = exprType
+		return assign
+	}
 	if exprType == "void" {
 		if sym.Type == "any" {
 			sa.addError("1557",
@@ -1234,7 +1251,6 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 		}
 		return assign
 	}
-
 	if utils.IsArrayType(sym.Type) && utils.IsArrayType(exprType) {
 		if !sa.arrayArgCompatible(sym.Type, exprType) {
 			sa.addError("1510",
@@ -1244,7 +1260,6 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 		}
 		return assign
 	}
-
 	if sym.Type != "any" && sym.Type != exprType && exprType != "" {
 		sa.addError("1510",
 			fmt.Sprintf("Type mismatch: cannot assign '%s' to '%s' (variable '%s')",
@@ -1252,7 +1267,6 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 			assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
 		return assign
 	}
-
 	return assign
 }
 
@@ -2488,7 +2502,7 @@ func (sa *SemanticAnalyzer) addError(code, message string, line, col int, file s
 	if file == "" {
 		file = sa.CurrentFile
 	}
-	sa.Errors = append(sa.Errors, errors.WskError{
+	sa.Errors = append(sa.Errors, errors.WeeskError{
 		Code: code, Message: message, Line: line, Column: col, File: file,
 	})
 	errors.NewError(code, message, line, col, file)

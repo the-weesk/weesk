@@ -48,7 +48,7 @@ func (e *WeeskError) GetCodeInfo() ErrorCode {
 		Code:        e.Code,
 		Message:     e.Message,
 		Description: "Unknown error",
-		Tip:         "Run 'skorpion --explain " + e.Code + "' for more information.",
+		Tip:         "Run 'weesk --explain " + e.Code + "' for more information.",
 	}
 }
 

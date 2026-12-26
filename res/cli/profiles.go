@@ -31,7 +31,7 @@ type ProfileManager struct {
 
 func NewProfileManager() *ProfileManager {
 	homeDir, _ := os.UserHomeDir()
-	configDir := filepath.Join(homeDir, ".skorpion")
+	configDir := filepath.Join(homeDir, ".weesk")
 	configPath := filepath.Join(configDir, "profiles.json")
 
 	pm := &ProfileManager{
@@ -260,7 +260,7 @@ func (pm *ProfileManager) setProfilesByOS(osName string, profiles []Profile) {
 // Полезная диагностика (было `fmt.Println("[DEBUG] ...")` — печаталось
 // ВСЕГДА, даже без --debug) теперь идёт через debug.Debug:
 //   - в ring лога — всегда (нужно для crash-репорта);
-//   - в консоль — только при `skorpion --debug`.
+//   - в консоль — только при `weesk --debug`.
 func compilerExists(path string) bool {
 	if path == "auto" {
 		return true

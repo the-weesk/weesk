@@ -16,8 +16,8 @@ import (
 //   - builtin:<...>  → stdlib.GetModule
 //   - иначе          → os.ReadFile
 //
-// skorpion.go может переопределить (например, чтобы отдать уже прочитанный
-// main.sk без повторного I/O).
+// weesk.go может переопределить (например, чтобы отдать уже прочитанный
+// main.wsk без повторного I/O).
 // ============================================================================
 
 var sourceResolver func(path string) []string
@@ -199,13 +199,13 @@ func PrintWarning(warn WeeskError, sourceLines []string) {
 // каждое с контекстом СВОЕГО файла.
 //
 // report.FilePath и report.SourceCode используются как «главный» файл
-// (main.sk) и fallback — если resolveSource(err.File) вернул nil,
+// (main.wsk) и fallback — если resolveSource(err.File) вернул nil,
 // берём report.SourceCode, но только когда err.File == report.FilePath
 // ИЛИ report.SourceCode явно просили использовать всегда.
 //
 // Правильное поведение: контекст берётся строго из err.File.
 // report.SourceCode — fallback для случая, когда резолвер не может
-// прочитать файл (например, main.sk передан как уже прочитанные строки).
+// прочитать файл (например, main.wsk передан как уже прочитанные строки).
 // ============================================================================
 
 func PrintErrorReport(report ErrorReport) {
@@ -305,7 +305,7 @@ func ExplainError(code string) {
 	info, ok := ErrorCodes[code]
 	if !ok {
 		fmt.Printf("%s Unknown error code: %s\n", cli.Colors.Red("✗"), code)
-		fmt.Println("Run 'skorpion --explain <code>' with a valid error code.")
+		fmt.Println("Run 'weesk --explain <code>' with a valid error code.")
 		return
 	}
 
@@ -331,5 +331,5 @@ func ExplainError(code string) {
 	}
 
 	fmt.Println()
-	fmt.Printf("%s\n", cli.Colors.Dim("Run 'skorpion build' to see the error in context."))
+	fmt.Printf("%s\n", cli.Colors.Dim("Run 'weesk build' to see the error in context."))
 }

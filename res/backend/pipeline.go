@@ -648,7 +648,7 @@ func (p *Pipeline) computeReturnsOwned(fn *IRFunction) bool {
 	return false
 }
 
-// callReturnsOwned — возвращает ли C-функция или .sk-функция владение.
+// callReturnsOwned — возвращает ли C-функция или .wsk-функция владение.
 func (p *Pipeline) callReturnsOwned(cName string) bool {
 	if owned, ok := p.IR.CFunctionOwnership[cName]; ok {
 		return owned
@@ -3087,7 +3087,7 @@ func (p *Pipeline) processCallExpr(call *front.CallExpr, irFn *IRFunction) IRVal
 		irFn.Instructions = append(irFn.Instructions, IRInstruction{
 			Op:         OpCall,
 			Result:     result,
-			Arg1:       "__sk__get_config",
+			Arg1:       "__wsk__get_config",
 			ReturnType: "dict",
 		})
 		return IRValue{Type: "dict", Var: result}
@@ -3105,7 +3105,7 @@ func (p *Pipeline) processCallExpr(call *front.CallExpr, irFn *IRFunction) IRVal
 		irFn.Instructions = append(irFn.Instructions, IRInstruction{
 			Op:         OpCall,
 			Result:     dictVar,
-			Arg1:       "__sk__get_config",
+			Arg1:       "__wsk__get_config",
 			ReturnType: "dict",
 		})
 		keyVar := p.newTemp()
@@ -4745,7 +4745,7 @@ func (p *Pipeline) analyzeAllCFunctions() {
 	}
 }
 
-// resolveSkOwnership — тот же фикспойнт для .sk-функций после их обработки.
+// resolveSkOwnership — тот же фикспойнт для .wsk-функций после их обработки.
 func (p *Pipeline) resolveSkOwnership() {
 	for changed := true; changed; {
 		changed = false
@@ -4773,7 +4773,7 @@ func skReturnTypeToC(t string) string {
 	case "dict":
 		return "sk_dict_ref"
 	case "any":
-		return "sk_any"
+		return "wsk_any"
 	}
 	return ""
 }
@@ -5305,6 +5305,7 @@ func (p *Pipeline) tryProcessMethodCall(call *front.CallExpr, irFn *IRFunction) 
 		}
 		objectName = p.currentObject.Name
 		className = p.currentClass.Name
+		// __this уже wsk_Object* — адрес не нужен.
 		receiverVar = irFn.ReceiverParam
 		self = true
 	case "this":
@@ -5315,15 +5316,16 @@ func (p *Pipeline) tryProcessMethodCall(call *front.CallExpr, irFn *IRFunction) 
 		receiverVar = irFn.ReceiverParam
 	default:
 		if od := p.objDecls[recv]; od != nil {
+			// Прототип — глобальный бокс, методу нужен его адрес.
 			objectName = od.Name
-			receiverVar = recv
+			receiverVar = "&" + recv
 		} else if p.getVarType(recv, irFn) == "Object" {
 			origin := p.objectOriginOf(recv, irFn)
 			if origin == "" {
 				return IRValue{}, false
 			}
 			objectName = origin
-			receiverVar = p.resolveLocal(recv)
+			receiverVar = "&" + p.resolveLocal(recv)
 		} else {
 			return IRValue{}, false
 		}

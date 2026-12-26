@@ -12,7 +12,7 @@ import (
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
-// .sklib — бинарный формат библиотек Weesk.
+// .wslib — бинарный формат библиотек Weesk.
 //
 // Формат спроектирован так, чтобы его можно было реализовать на любом языке
 // без зависимости от encoding/gob. Единственные внешние примитивы:
@@ -21,7 +21,7 @@ import (
 // ── Структура файла ─────────────────────────────────────────────────────────
 //
 //   "SKLB"                  4 байта магии
-//   formatVersion (1 байт)  должно быть равно SKLibFormatVersion (= 2)
+//   formatVersion (1 байт)  должно быть равно WSLibFormatVersion (= 2)
 //   gzip(payload)           остальное содержимое, сжатое gzip
 //
 // ── Payload (после распаковки) ──────────────────────────────────────────────
@@ -125,21 +125,21 @@ import (
 //    лишние байты (защита от рассинхронизации версий).
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Версия формата .sklib.
+// Версия формата .wslib.
 //
-//   - Версия формата .sklib.
+//   - Версия формата .wslib.
 //   - 1 — До релиза статично 1
 //
 // Увеличивайте при любых несовместимых изменениях структуры.
-const SKLibFormatVersion = 4
+const WSLibFormatVersion = 0
 
-// sklibMagic — магические байты в начале .sklib.
-var sklibMagic = []byte{'S', 'K', 'L', 'B'}
+// wslibMagic — магические байты в начале .wslib.
+var wslibMagic = []byte{'W', 'S', 'L', 'B'}
 
-// sklibHeaderSize — 4 байта магии + 1 байт версии формата.
-const sklibHeaderSize = 5
+// wslibHeaderSize — 4 байта магии + 1 байт версии формата.
+const wslibHeaderSize = 5
 
-// Теги узлов AST. Стабильны в рамках SKLibFormatVersion.
+// Теги узлов AST. Стабильны в рамках WSLibFormatVersion.
 const (
 	tagProgram        byte = 1
 	tagImport         byte = 2
@@ -192,6 +192,10 @@ const (
 	tagNotReady       byte = 49
 	tagAwaitExpr      byte = 50
 	tagDeferStmt      byte = 51
+	tagObjectDecl     byte = 52
+	tagObjectField    byte = 53
+	tagClassDecl      byte = 54
+	tagObjectInstance byte = 55
 )
 
 // ============================================================================
@@ -312,6 +316,7 @@ func (w *binWriter) node(n Node) error {
 		w.str(v.Module)
 		w.bool(v.Deprecated)
 		w.str(v.DeprecatedTip)
+		w.str(v.ClassName)
 		return nil
 	case *Param:
 		w.u8(tagParam)
@@ -323,6 +328,7 @@ func (w *binWriter) node(n Node) error {
 			return err
 		}
 		w.bool(v.IsVariadic)
+		w.bool(v.IsRef)
 		return nil
 	case *Block:
 		w.u8(tagBlock)
@@ -406,7 +412,8 @@ func (w *binWriter) node(n Node) error {
 		}
 		w.bool(v.IsArray)
 		w.bool(v.IsConst)
-		w.bool(v.IsExport) // NEW (v3)
+		w.bool(v.IsExport)     // NEW (v3)
+		w.str(v.CurrentObject) // NEW (v5)
 		return nil
 	case *Assign:
 		w.u8(tagAssign)
@@ -681,45 +688,51 @@ func (w *binWriter) node(n Node) error {
 		w.pos(v.Position)
 		return w.node(v.Expr)
 	default:
-		return fmt.Errorf("sklib: cannot encode node of type %T", n)
+		return w.oopNode(n)
 	}
 }
 
 func (w *binWriter) program(p *Program) error {
 	w.pos(p.Position)
-
 	w.uvarint(uint64(len(p.Imports)))
 	for _, imp := range p.Imports {
 		if err := w.node(imp); err != nil {
 			return err
 		}
 	}
-
 	w.uvarint(uint64(len(p.Functions)))
 	for _, fn := range p.Functions {
 		if err := w.node(fn); err != nil {
 			return err
 		}
 	}
-
 	w.uvarint(uint64(len(p.ErrorDecls)))
 	for _, d := range p.ErrorDecls {
 		if err := w.node(d); err != nil {
 			return err
 		}
 	}
-
 	w.strs(p.GlobalIncludeC)
-
-	// NEW (v3): GlobalVars — пишем в конец payload, чтобы v2-файлы
-	// не были «случайно совместимы».
+	// NEW (v3): GlobalVars
 	w.uvarint(uint64(len(p.GlobalVars)))
 	for _, gv := range p.GlobalVars {
 		if err := w.node(gv); err != nil {
 			return err
 		}
 	}
-
+	// NEW (v5): True-OOP — объекты и классы модуля.
+	w.uvarint(uint64(len(p.Objects)))
+	for _, od := range p.Objects {
+		if err := w.node(od); err != nil {
+			return err
+		}
+	}
+	w.uvarint(uint64(len(p.Classes)))
+	for _, cd := range p.Classes {
+		if err := w.node(cd); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -1016,7 +1029,7 @@ func (r *binReader) node() (Node, error) {
 	case tagNotReady:
 		return r.notReadyNode()
 	default:
-		return nil, fmt.Errorf("unknown node tag %d at byte %d", tag, r.off-1)
+		return r.oopNode(tag)
 	}
 }
 
@@ -1101,6 +1114,40 @@ func (r *binReader) program() (*Program, error) {
 		p.GlobalVars = append(p.GlobalVars, vd)
 	}
 
+	// NEW (v5): True-OOP
+	nObjs, err := r.count()
+	if err != nil {
+		return nil, err
+	}
+	p.Objects = make([]*ObjectDecl, 0, nObjs)
+	for i := 0; i < nObjs; i++ {
+		n, err := r.node()
+		if err != nil {
+			return nil, err
+		}
+		od, ok := n.(*ObjectDecl)
+		if !ok {
+			return nil, fmt.Errorf("program: expected *ObjectDecl, got %T", n)
+		}
+		p.Objects = append(p.Objects, od)
+	}
+
+	nClasses, err := r.count()
+	if err != nil {
+		return nil, err
+	}
+	p.Classes = make([]*ClassDecl, 0, nClasses)
+	for i := 0; i < nClasses; i++ {
+		n, err := r.node()
+		if err != nil {
+			return nil, err
+		}
+		cd, ok := n.(*ClassDecl)
+		if !ok {
+			return nil, fmt.Errorf("program: expected *ClassDecl, got %T", n)
+		}
+		p.Classes = append(p.Classes, cd)
+	}
 	return p, nil
 }
 
@@ -1199,6 +1246,9 @@ func (r *binReader) functionNode() (*Function, error) {
 	if f.DeprecatedTip, err = r.str(); err != nil {
 		return nil, err
 	}
+	if f.ClassName, err = r.str(); err != nil {
+		return nil, err
+	}
 	return f, nil
 }
 
@@ -1221,6 +1271,9 @@ func (r *binReader) paramNode() (*Param, error) {
 		return nil, err
 	}
 	if p.IsVariadic, err = r.bool(); err != nil {
+		return nil, err
+	}
+	if p.IsRef, err = r.bool(); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -1426,6 +1479,9 @@ func (r *binReader) varDeclNode() (*VarDecl, error) {
 		return nil, err
 	}
 	if v.IsExport, err = r.bool(); err != nil {
+		return nil, err
+	}
+	if v.CurrentObject, err = r.str(); err != nil {
 		return nil, err
 	}
 	return v, nil
@@ -2053,10 +2109,10 @@ func (r *binReader) notReadyNode() (*NotReady, error) {
 }
 
 // ============================================================================
-// Library — верхнеуровневая структура .sklib
+// Library — верхнеуровневая структура .wslib
 // ============================================================================
 
-// Library — содержимое .sklib.
+// Library — содержимое .wslib.
 type Library struct {
 	FormatVersion int
 	Name          string
@@ -2068,7 +2124,7 @@ type Library struct {
 
 // WriteLibrary сериализует Library в файл.
 func WriteLibrary(path string, lib *Library) error {
-	lib.FormatVersion = SKLibFormatVersion
+	lib.FormatVersion = WSLibFormatVersion
 
 	// AllFunctions восстанавливается при импорте — не пишем.
 	if lib.Program != nil {
@@ -2102,8 +2158,8 @@ func WriteLibrary(path string, lib *Library) error {
 
 	// Собираем файл: magic + version + gzipped payload
 	var out bytes.Buffer
-	out.Write(sklibMagic)
-	out.WriteByte(byte(SKLibFormatVersion))
+	out.Write(wslibMagic)
+	out.WriteByte(byte(WSLibFormatVersion))
 	out.Write(compressed.Bytes())
 
 	if err := os.WriteFile(path, out.Bytes(), 0644); err != nil {
@@ -2120,24 +2176,24 @@ func ReadLibrary(path string) (*Library, error) {
 	}
 
 	// 1. Заголовок
-	if len(data) < sklibHeaderSize {
-		return nil, fmt.Errorf("not a .sklib file: too short (%d bytes)", len(data))
+	if len(data) < wslibHeaderSize {
+		return nil, fmt.Errorf("not a .wslib file: too short (%d bytes)", len(data))
 	}
-	if !bytes.Equal(data[:4], sklibMagic) {
+	if !bytes.Equal(data[:4], wslibMagic) {
 		return nil, fmt.Errorf(
-			"not a .sklib file: bad magic bytes (expected %q, got %q)",
-			sklibMagic, data[:4])
+			"not a .wslib file: bad magic bytes (expected %q, got %q)",
+			wslibMagic, data[:4])
 	}
 
 	headerVersion := int(data[4])
-	if headerVersion != SKLibFormatVersion {
+	if headerVersion != WSLibFormatVersion {
 		return nil, fmt.Errorf(
-			"unsupported .sklib format version: got %d, expected %d (recompile the library)",
-			headerVersion, SKLibFormatVersion)
+			"unsupported .wslib format version: got %d, expected %d (recompile the library)",
+			headerVersion, WSLibFormatVersion)
 	}
 
 	// 2. gzip
-	gz, err := gzip.NewReader(bytes.NewReader(data[sklibHeaderSize:]))
+	gz, err := gzip.NewReader(bytes.NewReader(data[wslibHeaderSize:]))
 	if err != nil {
 		return nil, fmt.Errorf("gzip open: %w", err)
 	}
@@ -2154,7 +2210,7 @@ func ReadLibrary(path string) (*Library, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read format version: %w", err)
 	}
-	if int(fv) != SKLibFormatVersion {
+	if int(fv) != WSLibFormatVersion {
 		return nil, fmt.Errorf(
 			"internal version mismatch: header=%d, body=%d (file is corrupted)",
 			headerVersion, fv)
@@ -2257,14 +2313,14 @@ func ParseLibSpec(path string) (LibSpec, error) {
 	return spec, nil
 }
 
-// FindLibrary ищет .sklib в libsDir для данного spec
+// FindLibrary ищет .wslib в libsDir для данного spec
 // и возвращает прочитанную Library вместе с путём к файлу.
 //
 // Правила:
 //   - Папка: {libsDir}/{author}/{name}/
-//   - Расширение: .sklib (обязательно)
+//   - Расширение: .wslib (обязательно)
 //   - Если version указан — ищем файл, внутри которого Version == spec.Version
-//   - Если version НЕ указан — в папке должен быть ровно 1 .sklib
+//   - Если version НЕ указан — в папке должен быть ровно 1 .wslib
 func FindLibrary(libsDir string, spec LibSpec) (*Library, string, error) {
 	dir := fmt.Sprintf("%s/%s/%s",
 		strings.TrimRight(libsDir, "/"), spec.Author, spec.Name)
@@ -2280,14 +2336,14 @@ func FindLibrary(libsDir string, spec LibSpec) (*Library, string, error) {
 		if e.IsDir() {
 			continue
 		}
-		if !strings.HasSuffix(e.Name(), ".sklib") {
+		if !strings.HasSuffix(e.Name(), ".wslib") {
 			continue
 		}
 		candidates = append(candidates, dir+"/"+e.Name())
 	}
 
 	if len(candidates) == 0 {
-		return nil, "", fmt.Errorf("library %s/%s not found in %s (no .sklib files)",
+		return nil, "", fmt.Errorf("library %s/%s not found in %s (no .wslib files)",
 			spec.Author, spec.Name, dir)
 	}
 
@@ -2330,4 +2386,219 @@ func FindLibrary(libsDir string, spec LibSpec) (*Library, string, error) {
 	}
 
 	return matches[0], matchFiles[0], nil
+}
+
+// ============================================================================
+// True-OOP: ObjectDecl / ObjectField / ClassDecl / ObjectInstance
+// ============================================================================
+
+func (w *binWriter) oopNode(n Node) error {
+	switch v := n.(type) {
+	case *ObjectDecl:
+		w.u8(tagObjectDecl)
+		w.pos(v.Position)
+		w.pos(v.NamePos)
+		w.str(v.Name)
+		w.bool(v.IsExport)
+		w.str(v.Module)
+		w.str(v.File)
+		w.uvarint(uint64(len(v.Fields)))
+		for _, f := range v.Fields {
+			if err := w.node(f); err != nil {
+				return err
+			}
+		}
+		w.strs(v.Classes)
+		w.strs(v.Errors)
+		return nil
+	case *ObjectField:
+		w.u8(tagObjectField)
+		w.pos(v.Position)
+		w.str(v.Name)
+		w.str(v.Type)
+		w.bool(v.IsConst)
+		return w.nullableNode(v.DefaultValue)
+	case *ClassDecl:
+		w.u8(tagClassDecl)
+		w.pos(v.Position)
+		w.pos(v.NamePos)
+		w.str(v.Name)
+		w.str(v.Module)
+		w.str(v.File)
+		w.uvarint(uint64(len(v.Methods)))
+		for _, m := range v.Methods {
+			if err := w.node(m); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *ObjectInstance:
+		w.u8(tagObjectInstance)
+		w.pos(v.Position)
+		w.str(v.ObjectName)
+		keys := make([]string, 0, len(v.Fields))
+		for k := range v.Fields {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		w.uvarint(uint64(len(keys)))
+		for _, k := range keys {
+			w.str(k)
+			if err := w.node(v.Fields[k]); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("wslib: cannot encode node of type %T", n)
+	}
+}
+
+func (r *binReader) oopNode(tag byte) (Node, error) {
+	switch tag {
+	case tagObjectDecl:
+		return r.objectDeclNode()
+	case tagObjectField:
+		return r.objectFieldNode()
+	case tagClassDecl:
+		return r.classDeclNode()
+	case tagObjectInstance:
+		return r.objectInstanceNode()
+	default:
+		return nil, fmt.Errorf("unknown node tag %d at byte %d", tag, r.off-1)
+	}
+}
+
+func (r *binReader) objectDeclNode() (*ObjectDecl, error) {
+	pos, err := r.readPos()
+	if err != nil {
+		return nil, err
+	}
+	namePos, err := r.readPos()
+	if err != nil {
+		return nil, err
+	}
+	o := &ObjectDecl{Position: pos, NamePos: namePos}
+	if o.Name, err = r.str(); err != nil {
+		return nil, err
+	}
+	if o.IsExport, err = r.bool(); err != nil {
+		return nil, err
+	}
+	if o.Module, err = r.str(); err != nil {
+		return nil, err
+	}
+	if o.File, err = r.str(); err != nil {
+		return nil, err
+	}
+	n, err := r.count()
+	if err != nil {
+		return nil, err
+	}
+	o.Fields = make([]*ObjectField, 0, n)
+	for i := 0; i < n; i++ {
+		node, err := r.node()
+		if err != nil {
+			return nil, err
+		}
+		f, ok := node.(*ObjectField)
+		if !ok {
+			return nil, fmt.Errorf("object decl: expected *ObjectField, got %T", node)
+		}
+		o.Fields = append(o.Fields, f)
+	}
+	if o.Classes, err = r.strs(); err != nil {
+		return nil, err
+	}
+	if o.Errors, err = r.strs(); err != nil {
+		return nil, err
+	}
+	return o, nil
+}
+
+func (r *binReader) objectFieldNode() (*ObjectField, error) {
+	pos, err := r.readPos()
+	if err != nil {
+		return nil, err
+	}
+	f := &ObjectField{Position: pos}
+	if f.Name, err = r.str(); err != nil {
+		return nil, err
+	}
+	if f.Type, err = r.str(); err != nil {
+		return nil, err
+	}
+	if f.IsConst, err = r.bool(); err != nil {
+		return nil, err
+	}
+	if f.DefaultValue, err = r.nullableNode(); err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+func (r *binReader) classDeclNode() (*ClassDecl, error) {
+	pos, err := r.readPos()
+	if err != nil {
+		return nil, err
+	}
+	namePos, err := r.readPos()
+	if err != nil {
+		return nil, err
+	}
+	c := &ClassDecl{Position: pos, NamePos: namePos}
+	if c.Name, err = r.str(); err != nil {
+		return nil, err
+	}
+	if c.Module, err = r.str(); err != nil {
+		return nil, err
+	}
+	if c.File, err = r.str(); err != nil {
+		return nil, err
+	}
+	n, err := r.count()
+	if err != nil {
+		return nil, err
+	}
+	c.Methods = make([]*Function, 0, n)
+	for i := 0; i < n; i++ {
+		node, err := r.node()
+		if err != nil {
+			return nil, err
+		}
+		fn, ok := node.(*Function)
+		if !ok {
+			return nil, fmt.Errorf("class decl: expected *Function, got %T", node)
+		}
+		c.Methods = append(c.Methods, fn)
+	}
+	return c, nil
+}
+
+func (r *binReader) objectInstanceNode() (*ObjectInstance, error) {
+	pos, err := r.readPos()
+	if err != nil {
+		return nil, err
+	}
+	o := &ObjectInstance{Position: pos}
+	if o.ObjectName, err = r.str(); err != nil {
+		return nil, err
+	}
+	n, err := r.count()
+	if err != nil {
+		return nil, err
+	}
+	o.Fields = make(map[string]Node, n)
+	for i := 0; i < n; i++ {
+		key, err := r.str()
+		if err != nil {
+			return nil, err
+		}
+		val, err := r.node()
+		if err != nil {
+			return nil, err
+		}
+		o.Fields[key] = val
+	}
+	return o, nil
 }

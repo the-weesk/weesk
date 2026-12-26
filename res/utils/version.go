@@ -9,7 +9,7 @@ import (
 // Возвращает -1, если a < b; 0, если равно; 1, если a > b.
 // Суффиксы после '-' (например "-dev.123") отбрасываются.
 //
-// Раньше существовала как res/skorpion.go::compareVersions.
+// Раньше существовала как res/weesk.go::compareVersions.
 func CompareVersions(a, b string) int {
 	aParts := SplitVersion(a)
 	bParts := SplitVersion(b)

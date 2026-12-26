@@ -1,4 +1,4 @@
-package skpkg
+package wspkg
 
 import (
 	"crypto/sha256"
@@ -183,7 +183,7 @@ func checkRegularFile(fi os.FileInfo, name string) error {
 
 // WriteFileAtomic пишет через временный файл в том же каталоге + rename.
 func WriteFileAtomic(target string, r io.Reader, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".skpkg-*")
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".wspkg-*")
 	if err != nil {
 		return err
 	}
@@ -299,7 +299,7 @@ func (t *fileTxn) backupExisting(target string) (string, error) {
 	}
 
 	for i := 0; ; i++ {
-		candidate := fmt.Sprintf("%s.skpkg-bak-%d", target, i)
+		candidate := fmt.Sprintf("%s.wspkg-bak-%d", target, i)
 		if _, statErr := os.Lstat(candidate); os.IsNotExist(statErr) {
 			if err := os.Rename(target, candidate); err != nil {
 				return "", err

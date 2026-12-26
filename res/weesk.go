@@ -48,8 +48,8 @@ import (
 	"weesk/res/front"
 	"weesk/res/log"
 	"weesk/res/midlevel"
-	"weesk/res/skpkg"
 	"weesk/res/utils"
+	"weesk/res/wspkg"
 
 	"golang.org/x/term"
 )
@@ -57,9 +57,9 @@ import (
 // currentWeeskVersion — текущая версия Weesk.
 var currentWeeskVersion string
 
-// skorpionRepo — GitHub-репозиторий для проверки обновлений.
+// weeskRepo — GitHub-репозиторий для проверки обновлений.
 // Формат: "<owner>/<repo>".
-const skorpionRepo = "iamtowvee/skorpion"
+const weeskRepo = "iamtowvee/weesk"
 
 // Braille-спиннер: 8 кадров, полный цикл за 0.5 сек
 var spinnerFrames = []string{"⠧", "⠏", "⠋", "⠽", "⠼", "⠓", "⠋", "⠏"}
@@ -70,10 +70,10 @@ var spinnerInterval = 500 * time.Millisecond / time.Duration(len(spinnerFrames))
 // ============================================================
 
 var (
-	zigCheckResult      *zigCheck
-	zigCheckMu          sync.Mutex
-	skorpionCheckResult *skorpionCheck
-	skorpionCheckMu     sync.Mutex
+	zigCheckResult   *zigCheck
+	zigCheckMu       sync.Mutex
+	weeskCheckResult *weeskCheck
+	weeskCheckMu     sync.Mutex
 )
 
 type zigCheck struct {
@@ -83,7 +83,7 @@ type zigCheck struct {
 	HasSystem bool   // найден ли Zig в PATH
 }
 
-type skorpionCheck struct {
+type weeskCheck struct {
 	Current string // текущая версия Weesk
 	Latest  string // последняя версия с GitHub, "" если не удалось
 }
@@ -256,8 +256,8 @@ func InitLang(args []string, v string) {
 		return
 	}
 
-	// 4. Читаем manifest.spc (если он есть)
-	configPath := filepath.Join(projectPath, "manifest.spc")
+	// 4. Читаем manifest.weesk (если он есть)
+	configPath := filepath.Join(projectPath, "manifest.weesk")
 	cfg := front.ParseConfig(configPath)
 
 	// 5. Применяем env
@@ -288,8 +288,8 @@ func InitLang(args []string, v string) {
 		if len(args) > 1 {
 			errors.ExplainError(args[1])
 		} else {
-			fmt.Println("Usage: skorpion --explain <error-code>")
-			fmt.Println("Example: skorpion --explain Err+1043")
+			fmt.Println("Usage: weesk --explain <error-code>")
+			fmt.Println("Example: weesk --explain Err+1043")
 		}
 
 	case "add-win-profile":
@@ -351,7 +351,7 @@ func InitLang(args []string, v string) {
 
 	default:
 		fmt.Printf(cli.Colors.Error("Unknown command: %s\n"), args[0])
-		fmt.Println(cli.Colors.Warning("Run 'skorpion --help' for usage"))
+		fmt.Println(cli.Colors.Warning("Run 'weesk --help' for usage"))
 	}
 
 	printUpdateWarnings()
@@ -635,7 +635,7 @@ func handleClearLocal(defaultProject string) bool {
 	}
 
 	// 2. Глобальные логи этого проекта.
-	cfg := front.ParseConfig(filepath.Join(projDir, "manifest.spc"))
+	cfg := front.ParseConfig(filepath.Join(projDir, "manifest.weesk"))
 	if cfg != nil && (cfg.Name != "" || cfg.Version != "") {
 		global := log.ProjectLogDir(cfg.Name, cfg.Version)
 		if _, err := os.Stat(global); err == nil {
@@ -946,17 +946,17 @@ func buildProject() {
 
 	projectPath := buildPath
 
-	configPath := filepath.Join(projectPath, "manifest.spc")
+	configPath := filepath.Join(projectPath, "manifest.weesk")
 	cfg := front.ParseConfig(configPath)
 	if cfg == nil {
-		errors.NewFatalError("0010", "Cannot read manifest.spc", 0, 0, "manifest.spc")
-		printErrorReport(startTime, "manifest.spc", nil)
+		errors.NewFatalError("0010", "Cannot read manifest.weesk", 0, 0, "manifest.weesk")
+		printErrorReport(startTime, "manifest.weesk", nil)
 		return
 	}
 
 	mainFile := cfg.Main
 	if mainFile == "" {
-		mainFile = "main.sk"
+		mainFile = "main.wsk"
 	}
 	mainFile = filepath.Join(projectPath, mainFile)
 
@@ -974,7 +974,7 @@ func buildProject() {
 	}
 	sourceLines := strings.Split(string(content), "\n")
 
-	// Резолвер: main.sk отдаём уже прочитанным, остальные (включая builtin)
+	// Резолвер: main.wsk отдаём уже прочитанным, остальные (включая builtin)
 	// resolves сам errors.resolveSource.
 	errors.SetSourceResolver(func(path string) []string {
 		if path == mainFile {
@@ -1083,11 +1083,16 @@ func buildProject() {
 
 	pm := cli.NewProfileManager()
 
+	outDir, outName := "", ""
+	if strings.TrimSpace(cfg.OutFile) != "" {
+		outDir = filepath.Dir(cfg.OutFile)
+		outName = filepath.Base(cfg.OutFile)
+	}
 	buildConfig := &backend.BuildConfig{
 		ProfileManager: pm,
 		Targets:        cfg.Target,
-		OutputName:     cfg.BuildOutName,
-		OutputDir:      cfg.BuildOutPath,
+		OutputName:     outName,
+		OutputDir:      outDir,
 		IsTest:         false,
 		LinuxCCFlags:   cfg.LinuxCCFlags,
 		WindowsCCFlags: cfg.WindowsCCFlags,
@@ -1141,30 +1146,30 @@ func testProject() {
 	// TODO: Реализовать тестирование
 }
 
-// buildLib собирает .sklib из проекта.
+// buildLib собирает .wslib из проекта.
 func buildLib(projectPath string) {
 	startTime := time.Now()
 
 	fmt.Println(cli.Colors.Bold(cli.Colors.Cyan("Building Weesk library...")))
 
-	configPath := filepath.Join(projectPath, "manifest.spc")
+	configPath := filepath.Join(projectPath, "manifest.weesk")
 	cfg := front.ParseConfig(configPath)
 	if cfg == nil {
-		errors.NewFatalError("0010", "Cannot read manifest.spc", 0, 0, "manifest.spc")
-		printErrorReport(startTime, "manifest.spc", nil)
+		errors.NewFatalError("0010", "Cannot read manifest.weesk", 0, 0, "manifest.weesk")
+		printErrorReport(startTime, "manifest.weesk", nil)
 		return
 	}
 
 	if cfg.Name == "" {
-		errors.NewFatalError("3111", "Library must have a name in manifest.spc", 0, 0, "")
+		errors.NewFatalError("3111", "Library must have a name in manifest.weesk", 0, 0, "")
 		printErrorReport(startTime, "", nil)
 		return
 	}
 	if len(cfg.Authors) == 0 {
 		errors.NewFatalError("3108",
 			"Library must declare at least one author: authors[(\"your-name\")]",
-			0, 0, "manifest.spc")
-		printErrorReport(startTime, "manifest.spc", nil)
+			0, 0, "manifest.weesk")
+		printErrorReport(startTime, "manifest.weesk", nil)
 		os.Exit(1)
 		return
 	}
@@ -1174,7 +1179,7 @@ func buildLib(projectPath string) {
 
 	mainFile := cfg.Main
 	if mainFile == "" {
-		mainFile = "main.sk"
+		mainFile = "main.wsk"
 	}
 	mainFile = filepath.Join(projectPath, mainFile)
 
@@ -1251,7 +1256,7 @@ func buildLib(projectPath string) {
 	fmt.Println(cli.Colors.Success("Semantic analysis passed"))
 
 	// Для оптимизации нужен ВЕСЬ набор функций (и приватные, и экспортируемые),
-	// иначе приватные не попадут в .sklib.
+	// иначе приватные не попадут в .wslib.
 	optInput := &front.Program{
 		Imports:        mergedProg.Imports,
 		Functions:      mergedProg.AllFunctions,
@@ -1266,7 +1271,7 @@ func buildLib(projectPath string) {
 	optProg := mid.OptimizeIR()
 	fmt.Println(cli.Colors.Success("Optimization complete"))
 
-	// В .sklib идут ВСЕ функции либы — и экспортируемые, и приватные.
+	// В .wslib идут ВСЕ функции либы — и экспортируемые, и приватные.
 	// Приватные (с '*') нужны, чтобы их могли вызывать другие функции
 	// либы (например, sendln вызывает __sk__std_io_send).
 	// Потребителю они не видны — см. GetExportedFunctionsInternal.
@@ -1311,9 +1316,12 @@ func buildLib(projectPath string) {
 	}
 
 	// Пишем в bin/
-	outDir := cfg.BuildOutPath
-	if outDir == "" {
-		outDir = "bin/"
+	outDir := ""
+	if strings.TrimSpace(cfg.OutFile) != "" {
+		outDir = filepath.Dir(cfg.OutFile)
+	}
+	if outDir == "" || outDir == "." {
+		outDir = "bin"
 	}
 	outDir = filepath.Join(projectPath, outDir)
 
@@ -1330,7 +1338,7 @@ func buildLib(projectPath string) {
 
 	if err := front.WriteLibrary(outPath, lib); err != nil {
 		errors.NewFatalError("3104",
-			fmt.Sprintf("Cannot write .sklib: %v", err), 0, 0, outPath)
+			fmt.Sprintf("Cannot write .wslib: %v", err), 0, 0, outPath)
 		printErrorReport(startTime, mainFile, sourceLines)
 		os.Exit(1)
 		return
@@ -1342,7 +1350,7 @@ func buildLib(projectPath string) {
 	fmt.Println(cli.Colors.Info("To use in another project:"))
 	fmt.Printf(cli.Colors.Info("  1. Copy %s to {libs}/%s/%s/\n"),
 		outName, cfg.Authors[0], cfg.Name)
-	fmt.Printf(cli.Colors.Info("  2. Add 'use lib:%s/%s@%s' to your .sk file\n"),
+	fmt.Printf(cli.Colors.Info("  2. Add 'use lib:%s/%s@%s' to your .wsk file\n"),
 		cfg.Authors[0], cfg.Name, cfg.Version)
 }
 
@@ -1398,18 +1406,18 @@ func checkZigInBackground() {
 
 // checkWeeskInBackground — тихо проверяет обновления Weesk через GitHub API.
 func checkWeeskInBackground() {
-	result := &skorpionCheck{
+	result := &weeskCheck{
 		Current: currentWeeskVersion,
 	}
 
 	client := &http.Client{Timeout: 15 * time.Second}
-	apiURL := "https://api.github.com/repos/" + skorpionRepo + "/releases/latest"
+	apiURL := "https://api.github.com/repos/" + weeskRepo + "/releases/latest"
 
 	req, err := http.NewRequest("GET", apiURL, nil)
 	if err != nil {
-		skorpionCheckMu.Lock()
-		skorpionCheckResult = result
-		skorpionCheckMu.Unlock()
+		weeskCheckMu.Lock()
+		weeskCheckResult = result
+		weeskCheckMu.Unlock()
 		return
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -1417,17 +1425,17 @@ func checkWeeskInBackground() {
 
 	resp, err := client.Do(req)
 	if err != nil {
-		skorpionCheckMu.Lock()
-		skorpionCheckResult = result
-		skorpionCheckMu.Unlock()
+		weeskCheckMu.Lock()
+		weeskCheckResult = result
+		weeskCheckMu.Unlock()
 		return
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		skorpionCheckMu.Lock()
-		skorpionCheckResult = result
-		skorpionCheckMu.Unlock()
+		weeskCheckMu.Lock()
+		weeskCheckResult = result
+		weeskCheckMu.Unlock()
 		return
 	}
 
@@ -1435,18 +1443,18 @@ func checkWeeskInBackground() {
 		TagName string `json:"tag_name"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		skorpionCheckMu.Lock()
-		skorpionCheckResult = result
-		skorpionCheckMu.Unlock()
+		weeskCheckMu.Lock()
+		weeskCheckResult = result
+		weeskCheckMu.Unlock()
 		return
 	}
 
 	latest := strings.TrimPrefix(release.TagName, "v")
 	result.Latest = latest
 
-	skorpionCheckMu.Lock()
-	skorpionCheckResult = result
-	skorpionCheckMu.Unlock()
+	weeskCheckMu.Lock()
+	weeskCheckResult = result
+	weeskCheckMu.Unlock()
 }
 
 // printUpdateWarnings — выводит оба предупреждения (Zig и Weesk), если нужно.
@@ -1468,7 +1476,7 @@ func printZigWarning() {
 
 	switch {
 	case !r.HasLocal && !r.HasSystem:
-		msg = "Zig is not installed. Run 'skorpion setup-zig' to download it."
+		msg = "Zig is not installed. Run 'weesk setup-zig' to download it."
 
 	case r.Latest == "":
 		return
@@ -1477,7 +1485,7 @@ func printZigWarning() {
 		msg = "New Zig version available: " +
 			cli.BRIGHT_WHITE + r.Latest + cli.RESET +
 			cli.BRIGHT_BLACK + " (current: " + r.Installed + ")" + cli.RESET +
-			" — run 'skorpion setup-zig' to update."
+			" — run 'weesk setup-zig' to update."
 
 	default:
 		return
@@ -1487,9 +1495,9 @@ func printZigWarning() {
 }
 
 func printWeeskWarning() {
-	skorpionCheckMu.Lock()
-	r := skorpionCheckResult
-	skorpionCheckMu.Unlock()
+	weeskCheckMu.Lock()
+	r := weeskCheckResult
+	weeskCheckMu.Unlock()
 
 	if r == nil || r.Latest == "" {
 		return
@@ -1585,7 +1593,7 @@ func zigInstallDir() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return filepath.Join(home, ".local", "share", "skorpion", "zig"), nil
+		return filepath.Join(home, ".local", "share", "weesk", "zig"), nil
 	}
 }
 
@@ -2204,24 +2212,24 @@ func printHelp() {
 	fmt.Println(cli.Colors.Dim("Copyrights. (c) 2026 iamtowvee"))
 	fmt.Println()
 	fmt.Println(cli.Colors.Bold("USAGE:"))
-	fmt.Println("  skorpion <COMMAND> [OPTIONS]")
+	fmt.Println("  weesk <COMMAND> [OPTIONS]")
 	fmt.Println()
 	fmt.Println(cli.Colors.Bold("COMMANDS:"))
 	fmt.Println("  build                 Build project from current directory")
 	fmt.Println("  build --path=\"DIR\"    Build project from specified directory")
 	fmt.Println("  test                  Run tests")
-	fmt.Println("  build-lib             Build library (.sklib) from current directory")
+	fmt.Println("  build-lib             Build library (.wslib) from current directory")
 	fmt.Println()
 	fmt.Println(cli.Colors.Bold("PACKAGING:"))
-	fmt.Println("  pack                           Build a .skpkg from the built .sklib + shifting files")
-	fmt.Println("  pack --out=DIR                 Write the .skpkg to DIR (default: buildOutPath)")
-	fmt.Println(`  put -lib="file.skpkg"          Install a package into this project`)
+	fmt.Println("  pack                           Build a .wspkg from the built .wslib + shifting files")
+	fmt.Println("  pack --out=DIR                 Write the .wspkg to DIR (default: buildOutPath)")
+	fmt.Println(`  put -lib="file.wspkg"          Install a package into this project`)
 	fmt.Println("  put --force                    Overwrite existing files without asking")
 	fmt.Println("  put --allow-foreign            Allow non-standard files without asking")
 	fmt.Println("  --dry-run                      Show what pack/put would do")
 	fmt.Println()
-	fmt.Println(cli.Colors.Dim("  manifest.spc: shifting[\"depends.skd\"]"))
-	fmt.Println(cli.Colors.Dim(`  depends.skd:  "deps/some.h" -> "%buildOutPath/";`))
+	fmt.Println(cli.Colors.Dim("  manifest.weesk: shifting[\"depends.wds\"]"))
+	fmt.Println(cli.Colors.Dim(`  depends.wds:  "deps/some.h" -> "%buildOutPath/";`))
 	fmt.Println(cli.Colors.Dim("  variables:    %name %version %buildOutPath %testOutPath %libs"))
 	fmt.Println()
 	fmt.Println(cli.Colors.Bold("WINDOWS PROFILE MANAGEMENT:"))
@@ -2336,8 +2344,8 @@ func collectLibraryCCFlags(projectPath string, cfg *front.Config) (linux, window
 			if !nameDir.IsDir() {
 				continue
 			}
-			ccflagsPath := filepath.Join(authorPath, nameDir.Name(), skpkg.CCFlagsFileName)
-			c, err := skpkg.ReadCCFlags(ccflagsPath)
+			ccflagsPath := filepath.Join(authorPath, nameDir.Name(), wspkg.CCFlagsFileName)
+			c, err := wspkg.ReadCCFlags(ccflagsPath)
 			if err != nil {
 				continue
 			}
@@ -2353,21 +2361,21 @@ func collectLibraryCCFlags(projectPath string, cfg *front.Config) (linux, window
 // pack / put
 // ============================================================
 
-// skpkgConfirm — мост между skpkg и интерактивным confirm().
+// wspkgConfirm — мост между wspkg и интерактивным confirm().
 // Перезапись подтверждается глобальным --yes, нестандартные файлы — нет:
 // молчаливая установка exe/dll в CI недопустима.
-func skpkgConfirm(kind skpkg.ConfirmKind, question string, details []string, defaultYes bool) bool {
+func wspkgConfirm(kind wspkg.ConfirmKind, question string, details []string, defaultYes bool) bool {
 	for _, d := range details {
 		switch {
-		case kind == skpkg.ConfirmForeignFiles && isDangerFile(d):
+		case kind == wspkg.ConfirmForeignFiles && isDangerFile(d):
 			fmt.Printf("  %s %s\n", cli.BRIGHT_RED+cli.BG_BLACK+" DANGER "+cli.RESET, d)
-		case kind == skpkg.ConfirmForeignFiles:
+		case kind == wspkg.ConfirmForeignFiles:
 			fmt.Printf("  %s %s\n", cli.BG_BLACK+cli.YELLOW+" WARN "+cli.RESET, d)
 		default:
 			fmt.Printf("  %s %s\n", cli.Colors.Warning("!"), d)
 		}
 	}
-	if kind == skpkg.ConfirmOverwrite && assumeYes {
+	if kind == wspkg.ConfirmOverwrite && assumeYes {
 		return true
 	}
 	return confirm(question, defaultYes)
@@ -2375,7 +2383,7 @@ func skpkgConfirm(kind skpkg.ConfirmKind, question string, details []string, def
 
 // isDangerFile — true, если расширение не из списков WARN/STANDARD.
 func isDangerFile(name string) bool {
-	return skpkg.ClassifyExtension(name) == skpkg.ExtDanger
+	return wspkg.ClassifyExtension(name) == wspkg.ExtDanger
 }
 
 func handlePack(projectPath string, args []string) bool {
@@ -2386,11 +2394,11 @@ func handlePack(projectPath string, args []string) bool {
 			continue
 		}
 		fmt.Println(cli.Colors.Error("Unknown option for 'pack': " + a))
-		fmt.Println(cli.Colors.Warning("Usage: skorpion pack [--out=DIR] [--dry-run]"))
+		fmt.Println(cli.Colors.Warning("Usage: weesk pack [--out=DIR] [--dry-run]"))
 		return false
 	}
 
-	result, err := skpkg.Pack(skpkg.PackOptions{
+	result, err := wspkg.Pack(wspkg.PackOptions{
 		ProjectDir: projectPath,
 		OutputDir:  outDir,
 		DryRun:     dryRun,
@@ -2422,7 +2430,7 @@ func handlePack(projectPath string, args []string) bool {
 }
 
 func handlePut(projectPath string, args []string) bool {
-	const usage = `Usage: skorpion put -lib="file.skpkg" [--force] [--allow-foreign] [--dry-run] [--yes]`
+	const usage = `Usage: weesk put -lib="file.wspkg" [--force] [--allow-foreign] [--dry-run] [--yes]`
 
 	pkg := ""
 	force := false
@@ -2453,17 +2461,17 @@ func handlePut(projectPath string, args []string) bool {
 	}
 	pkg = strings.Trim(strings.TrimSpace(pkg), `"'`)
 
-	result, err := skpkg.Install(skpkg.InstallOptions{
+	result, err := wspkg.Install(wspkg.InstallOptions{
 		ProjectDir:   projectPath,
 		PackagePath:  pkg,
 		AllowForeign: allowForeign,
 		Force:        force,
 		DryRun:       dryRun,
-		Confirm:      skpkgConfirm,
+		Confirm:      wspkgConfirm,
 		Log:          func(s string) { fmt.Println(cli.Colors.Info(s)) },
 	})
 	if err != nil {
-		if err == skpkg.ErrDeclined {
+		if err == wspkg.ErrDeclined {
 			fmt.Println(cli.Colors.Info("Cancelled."))
 			return true
 		}

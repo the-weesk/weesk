@@ -42,7 +42,7 @@ func NewImportManager(baseDir string) *ImportManager {
 	}
 }
 
-// SetLibraryConfig прокидывает настройки библиотек из manifest.spc.
+// SetLibraryConfig прокидывает настройки библиотек из manifest.weesk.
 func (im *ImportManager) SetLibraryConfig(projectDir, libsDir string, dependencies []string) {
 	im.mu.Lock()
 	defer im.mu.Unlock()
@@ -375,7 +375,7 @@ func (im *ImportManager) loadLibraryInternal(path string, visited map[string]boo
 
 	if im.libsDir == "" {
 		return nil, fmt.Errorf(
-			"libs dir is not configured; add libs[\"path/\"] to manifest.spc")
+			"libs dir is not configured; add libs[\"path/\"] to manifest.weesk")
 	}
 
 	lib, file, err := FindLibrary(im.libsDir, spec)

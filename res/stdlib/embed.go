@@ -2,51 +2,51 @@ package stdlib
 
 import _ "embed"
 
-//go:embed io.sk
-var IO_SK string
+//go:embed io.wsk
+var IO_WSK string
 
-//go:embed ref.sk
-var REF_SK string
+// //go:embed ref.wsk
+// var REF_WSK string
 
-//go:embed os.sk
-var OS_SK string
+// //go:embed os.wsk
+// var OS_WSK string
 
-//go:embed strings.sk
-var STRINGS_SK string
+// //go:embed strings.wsk
+// var STRINGS_WSK string
 
-//go:embed math.sk
-var MATH_SK string
+// //go:embed math.wsk
+// var MATH_WSK string
 
-//go:embed arrays.sk
-var ARRAYS_SK string
+// //go:embed arrays.wsk
+// var ARRAYS_WSK string
 
-//go:embed files.sk
-var FILES_SK string
+// //go:embed files.wsk
+// var FILES_WSK string
 
-//go:embed json.sk
-var JSON_SK string
+// //go:embed json.wsk
+// var JSON_WSK string
 
-//go:embed terminal.sk
-var TERMINAL_SK string
+// //go:embed terminal.wsk
+// var TERMINAL_WSK string
 
-//go:embed number.sk
-var NUMBER_SK string
+// //go:embed number.wsk
+// var NUMBER_WSK string
 
-//go:embed network.sk
-var NETWORK_SK string
+// //go:embed network.wsk
+// var NETWORK_WSK string
 
 var StdLib = map[string]string{
-	"std/io":       IO_SK,
-	"std/os":       OS_SK,
-	"std/ref":      REF_SK,
-	"std/strings":  STRINGS_SK,
-	"std/files":    FILES_SK,
-	"std/json":     JSON_SK,
-	"std/math":     MATH_SK,
-	"std/arrays":   ARRAYS_SK,
-	"std/terminal": TERMINAL_SK,
-	"std/number":   NUMBER_SK,
-	"std/network":  NETWORK_SK,
+	"std/io": IO_WSK,
+	// "std/os":       OS_WSK,
+	// "std/ref":      REF_WSK,
+	// "std/strings":  STRINGS_WSK,
+	// "std/files":    FILES_WSK,
+	// "std/json":     JSON_WSK,
+	// "std/math":     MATH_WSK,
+	// "std/arrays":   ARRAYS_WSK,
+	// "std/terminal": TERMINAL_WSK,
+	// "std/number":   NUMBER_WSK,
+	// "std/network":  NETWORK_WSK,
 }
 
 func GetModule(path string) (string, bool) {

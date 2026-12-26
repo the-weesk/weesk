@@ -186,7 +186,7 @@ func Tail(n int) []string {
 	return tailLocked(n)
 }
 
-// SetConfig сохраняет manifest.spc.
+// SetConfig сохраняет manifest.weesk.
 func SetConfig(text string) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -278,7 +278,7 @@ func WriteCrash(panicVal interface{}, stack []byte) {
 // Удаление:
 //   - Локальный лог (<projectDir>/logs/ или SK_LOG_DIR) при exitCode == 0 —
 //     удаляется. При exitCode != 0 — сохраняется.
-//   - Общий лог (<base>/skorpion/logs/<name>__<ver>/) сохраняется всегда.
+//   - Общий лог (<base>/weesk/logs/<name>__<ver>/) сохраняется всегда.
 func Finalize(writeErrors func(io.Writer)) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -364,7 +364,7 @@ func writeConfigLocked() {
 		return
 	}
 	wroteConfig = true
-	writeLocked("=== CONFIG (manifest.spc) ===\n%s\n\n", configText)
+	writeLocked("=== CONFIG (manifest.weesk) ===\n%s\n\n", configText)
 }
 
 func writeSourcesLocked() {
@@ -441,7 +441,7 @@ func rotateLocked(keep int) {
 // PrintCrashBanner печатает баннер с просьбой прислать лог.
 func PrintCrashBanner(w io.Writer, panicVal interface{}, version string) {
 	p := Path()
-	fmt.Fprintf(w, "\n[%s > IMPORTANT]: Please send this message to https://github.com/iamtowvee/skorpion/issues/new\n",
+	fmt.Fprintf(w, "\n[%s > IMPORTANT]: Please send this message to https://github.com/iamtowvee/weesk/issues/new\n",
 		time.Now().Format("2006-01-02T15:04"))
 	fmt.Fprintf(w, "   >>> COMPILER DATA\n")
 	fmt.Fprintf(w, "    |\n")

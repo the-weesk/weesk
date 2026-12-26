@@ -84,23 +84,23 @@ func CFunctionNameHashed(module, name string) string {
 // Файлы библиотек и пакетов
 // ============================================================================
 
-// LibraryFileName строит имя файла .sklib.
-// Формат: LIBRARY-<name>-<version>.sklib
+// LibraryFileName строит имя файла .wslib.
+// Формат: LIBRARY-<name>-<version>.wslib
 func LibraryFileName(name, version string) string {
-	return fmt.Sprintf("LIBRARY-%s-%s.wsklib", name, version)
+	return fmt.Sprintf("LIBRARY-%s-%s.wslib", name, version)
 }
 
-// PackageFileName строит имя файла .skpkg.
-// Формат: <name>-<version>.skpkg
+// PackageFileName строит имя файла .wspkg.
+// Формат: <name>-<version>.wspkg
 func PackageFileName(name, version string) string {
-	return fmt.Sprintf("%s-%s.wskpkg", name, version)
+	return fmt.Sprintf("%s-%s.wspkg", name, version)
 }
 
 // ============================================================================
 // Пути установки
 // ============================================================================
 
-// LibraryInstallPath строит относительный путь установки .sklib внутри libs/.
+// LibraryInstallPath строит относительный путь установки .wslib внутри libs/.
 // Формат: <author>/<name>/<fileName>
 func LibraryInstallPath(author, name, fileName string) string {
 	return path.Join(author, name, fileName)
@@ -112,7 +112,7 @@ func LibraryDir(author, name string) string {
 	return path.Join(author, name)
 }
 
-// IncludeBlobPath строит путь к blob-файлу внутри .skpkg архива.
+// IncludeBlobPath строит путь к blob-файлу внутри .wspkg архива.
 // Формат: include/<hash>
 func IncludeBlobPath(hash string) string {
 	return "include/" + hash

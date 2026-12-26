@@ -1,4 +1,4 @@
-package skpkg
+package wspkg
 
 import (
 	"archive/zip"
@@ -16,9 +16,9 @@ import (
 
 const (
 	includesFileName = "includes.yml"
-	manifestFileName = "manifest.spc"
-	libraryExt       = ".sklib"
-	PackageExt       = ".skpkg"
+	manifestFileName = "manifest.weesk"
+	libraryExt       = ".wslib"
+	PackageExt       = ".wspkg"
 )
 
 const (
@@ -54,7 +54,7 @@ func writeZipArchive(target string, sources []archiveSource) error {
 		return err
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(target), ".skpkg-*")
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".wspkg-*")
 	if err != nil {
 		return err
 	}
@@ -122,8 +122,8 @@ type packageArchive struct {
 	blobs       map[string]*zip.File
 }
 
-// openPackageArchive открывает .skpkg и принимает только три вида записей:
-// includes.yml, один *.sklib в корне и include/<sha256>. Всё прочее — отказ.
+// openPackageArchive открывает .wspkg и принимает только три вида записей:
+// includes.yml, один *.wslib в корне и include/<sha256>. Всё прочее — отказ.
 func openPackageArchive(filePath string) (*packageArchive, error) {
 	zr, err := zip.OpenReader(filePath)
 	if err != nil {

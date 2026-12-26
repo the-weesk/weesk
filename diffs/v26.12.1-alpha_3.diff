@@ -1,0 +1,13 @@
++ Added object construction (object Name include { ... })
++ Added classes (class Name { ... })
++ Added class methods resolution
++ Added more errors in semantic and etc.
++ Added outFile in .weesk
++ Added testFile in .weesk
+! Renamed source files: .sklib -> .wslib, .skd -> .wds, .skpkg -> .wspkg, .sk -> .wsk, .spc -> .weesk
+! Refactored syntax of .weesk (name[value] or name[(val, val)] -> name : value or name : [val, val])
+- Deleted outBuildPath and outBuildFile
+- Deleted outTestPath and outTestFile
+- All std modules except std/io have been temporarily removed
+- All examples have been temporarily removed
+- Folder .resdocs have been temporarily removed
