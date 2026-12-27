@@ -36,11 +36,11 @@ type ShiftingFile struct {
 }
 
 var consumerVariables = map[string]bool{
-	"name":         true,
-	"version":      true,
-	"buildOutPath": true,
-	"testOutPath":  true,
-	"libs":         true,
+	"name":     true,
+	"version":  true,
+	"outFile":  true,
+	"testFile": true,
+	"libs":     true,
 }
 
 func AllowedVariables() []string {
@@ -369,7 +369,7 @@ func (p *wdsParser) skipTrivia() {
 			p.advance()
 			continue
 		}
-		if r == '#' && strings.HasPrefix(p.src[p.off:], "#!") {
+		if r == '~' {
 			for !p.eof() && p.peek() != '\n' {
 				p.advance()
 			}

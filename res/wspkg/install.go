@@ -53,12 +53,30 @@ func ConsumerVars(cfg *front.Config) map[string]string {
 		}
 		return v
 	}
+	outDir := "bin/"
+	if strings.TrimSpace(cfg.OutFile) != "" {
+		outDir = filepath.ToSlash(filepath.Dir(cfg.OutFile))
+		if outDir == "" || outDir == "." {
+			outDir = "./"
+		} else {
+			outDir += "/"
+		}
+	}
+	testDir := "test/"
+	if strings.TrimSpace(cfg.TestFile) != "" {
+		testDir = filepath.ToSlash(filepath.Dir(cfg.TestFile))
+		if testDir == "" || testDir == "." {
+			testDir = "./"
+		} else {
+			testDir += "/"
+		}
+	}
 	return map[string]string{
-		"name":         cfg.Name,
-		"version":      cfg.Version,
-		"buildOutPath": consumerOutDir(cfg.OutFile, "bin/"),
-		"testOutPath":  consumerOutDir(cfg.TestFile, "test/"),
-		"libs":         pick(cfg.LibsDir, "libs/"),
+		"name":     cfg.Name,
+		"version":  cfg.Version,
+		"outFile":  outDir,
+		"testFile": testDir,
+		"libs":     pick(cfg.LibsDir, "libs/"),
 	}
 }
 
