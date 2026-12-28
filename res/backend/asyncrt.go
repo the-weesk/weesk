@@ -13,7 +13,8 @@ const wskAsyncRuntimeC = `
 #include <ucontext.h>
 #endif
 
-#define WSK_CO_STACK   (128 * 1024)
+#define WSK_CO_RESERVE (8u * 1024u * 1024u)
+#define WSK_CO_COMMIT  (64u * 1024u)
 #define WSK_CO_RUNNING 0
 #define WSK_CO_PARKING 1
 #define WSK_CO_PARKED  2
@@ -115,27 +116,37 @@ static void wsk_tls_clear(void) {
 #if defined(_WIN32)
 static void WINAPI wsk_co_trampoline(LPVOID p) { (void)p; wsk_co_entry(); }
 static void wsk_ctx_make(WskCo* c) {
-    if (c->has_ctx) return;
-    c->stack = NULL;
-    c->ctx = CreateFiberEx(WSK_CO_STACK, WSK_CO_STACK, 0, wsk_co_trampoline, NULL);
-    c->has_ctx = c->ctx != NULL;
+if (c->has_ctx) return;
+	c->stack = NULL;
+	c->ctx = CreateFiberEx(WSK_CO_COMMIT, WSK_CO_RESERVE, 0, wsk_co_trampoline, NULL);
+	c->has_ctx = c->ctx != NULL;
 }
 static void wsk_ctx_swap(wsk_ctx* save, wsk_ctx next) { *save = GetCurrentFiber(); SwitchToFiber(next); }
 static void wsk_ctx_free(WskCo* c) { if (c->has_ctx) DeleteFiber(c->ctx); c->has_ctx = 0; }
 #else
 static void wsk_ctx_make(WskCo* c) {
-    if (c->has_ctx) return;
-    if (!c->stack) c->stack = malloc(WSK_CO_STACK);
-    if (!c->stack) return;
-    getcontext(&c->ctx);
-    c->ctx.uc_stack.ss_sp   = c->stack;
-    c->ctx.uc_stack.ss_size = WSK_CO_STACK;
-    c->ctx.uc_link = NULL;
-    makecontext(&c->ctx, wsk_co_entry, 0);
-    c->has_ctx = 1;
+if (c->has_ctx) return;
+if (c->stack) return;
+long ps = sysconf(_SC_PAGESIZE);
+size_t guard = (ps > 0) ? (size_t)ps : 4096;
+size_t total = WSK_CO_RESERVE + guard;
+void* m = mmap(NULL, total, PROT_READ | PROT_WRITE,
+               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+if (m == MAP_FAILED) return;
+mprotect(m, guard, PROT_NONE);
+c->stack = m;
+getcontext(&c->ctx);
+c->ctx.uc_stack.ss_sp   = (char*)m + guard;
+c->ctx.uc_stack.ss_size = WSK_CO_RESERVE;
+c->ctx.uc_link = NULL;
+makecontext(&c->ctx, wsk_co_entry, 0);
+c->has_ctx = 1;
 }
 static void wsk_ctx_swap(wsk_ctx* save, wsk_ctx next) { swapcontext(save, &next); }
-static void wsk_ctx_free(WskCo* c) { if (c->stack) free(c->stack); c->stack = NULL; c->has_ctx = 0; }
+static void wsk_ctx_free(WskCo* c) {
+if (c->stack) { munmap(c->stack, WSK_CO_RESERVE + (size_t)sysconf(_SC_PAGESIZE)); }
+c->stack = NULL; c->has_ctx = 0;
+}
 #endif
 
 /* переключаемся в корутину; возврат — когда она yield'нулась или завершилась */

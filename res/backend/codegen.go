@@ -1903,7 +1903,19 @@ func (cg *CodeGenerator) emit(ins *IRInstruction, fn *IRFunction) {
 	case OpConstNull:
 		cg.writeLine(fmt.Sprintf("%s%s = %s;", indent, ins.Result, cg.nullMacroFor(ins.ReturnType)))
 	case OpAssign:
-		cg.writeLine(fmt.Sprintf("%s%s = %s;", indent, ins.Result, ins.Arg1))
+		// Если result — это &-параметр, присваиваем через указатель.
+		isRef := false
+		for _, p := range fn.Params {
+			if p.IsRef && p.Name == ins.Result {
+				isRef = true
+				break
+			}
+		}
+		if isRef {
+			cg.writeLine(fmt.Sprintf("%s*%s = %s;", indent, ins.Result, ins.Arg1))
+		} else {
+			cg.writeLine(fmt.Sprintf("%s%s = %s;", indent, ins.Result, ins.Arg1))
+		}
 		if ins.Result != "" && ins.Arg1 != "" && ins.Result != ins.Arg1 && cg.curSlots != nil {
 			if slot, ok := cg.curSlots[ins.Arg1]; ok {
 				if _, taken := cg.curSlots[ins.Result]; !taken {

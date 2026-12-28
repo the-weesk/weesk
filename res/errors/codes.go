@@ -714,6 +714,7 @@ var ErrorCodes = map[string]ErrorCode{
 	"1595": {Code: "1595", Message: "Object field constraint violated", Description: "A constant field cannot be overridden in 'Name{...}'; fields of type 'any' or 'T<...>' without a default must be specified.", Tip: "Remove the override of the const field, or add the required field to 'Name{...}'."},
 	"1597": {Code: "1597", Message: "Unknown object", Description: "The name in 'Name{...}' is not a declared object.", Tip: "Check the object name; objects are declared with 'object Name include { ... }'."},
 	"1598": {Code: "1598", Message: "Cannot assign to reference parameter", Description: "'&'-parameters are read-only references and cannot be reassigned.", Tip: "Use a local copy: 'type x = *n' and modify 'x'."},
+	"1599": {Code: "1599", Message: "Invalid use of '&' in declaration/assignment", Description: "'&' is only allowed when passing arguments to functions with '&' parameters. Cannot create local reference variables or assign references.", Tip: "Use '&value' only in function calls: 'modify(&x, 15)'. For copies, use 'int y = x' without '&'."},
 
 	// ============================================================================
 	// 2000-2099: Warnings

@@ -1063,6 +1063,16 @@ func (sa *SemanticAnalyzer) analyzeVarDecl(decl *front.VarDecl) front.Node {
 		return decl
 	}
 
+	// &expr запрещён в объявлениях переменных — ссылки существуют
+	// только как параметры функций.
+	if ue, ok := decl.Expr.(*front.UnaryExpr); ok && ue.Op == "&" {
+		sa.addError("1599",
+			fmt.Sprintf("Cannot use '&' in variable declaration — references are only allowed as function parameters (use '&%s' when calling a function with a '&' parameter)",
+				sa.exprName(ue.Expr)),
+			decl.Expr.GetLine(), decl.Expr.GetColumn(), sa.CurrentFile)
+		return decl
+	}
+
 	if decl.Expr != nil {
 		exprType := sa.analyzeExpressionAndGetType(decl.Expr)
 
@@ -1126,13 +1136,14 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 		sa.checkObjectFieldWrite(od, assign, false)
 		return assign
 	}
-	// === True-OOP: &-параметр read-only ===
-	if sa.RefVars[assign.Name] {
-		sa.addError("1598",
-			fmt.Sprintf("Cannot assign to reference parameter '%s' — references are read-only", assign.Name),
-			assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
-		return assign
-	}
+	// I actually added this crap by accident, but I'll leave it commented out just in case, and then remove it someday.
+	// // === True-OOP: &-параметр read-only ===
+	// if sa.RefVars[assign.Name] {
+	// 	sa.addError("1598",
+	// 		fmt.Sprintf("Cannot assign to reference parameter '%s' — references are read-only", assign.Name),
+	// 		assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+	// 	return assign
+	// }
 	// === True-OOP: z.field, где z: Object ===
 	if osym := sa.CurrentScope.Resolve(assign.Name); osym != nil &&
 		osym.Type == "Object" && assign.Field != "" {
@@ -1236,6 +1247,13 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 	if assign.Expr == nil {
 		return assign
 	}
+	// &expr запрещён в присваиваниях.
+	if ue, ok := assign.Expr.(*front.UnaryExpr); ok && ue.Op == "&" {
+		sa.addError("1599",
+			fmt.Sprintf("Cannot assign a reference — '&' is only allowed when passing arguments to functions with '&' parameters"),
+			ue.GetLine(), ue.GetColumn(), sa.CurrentFile)
+		return assign
+	}
 	if assign.Op != "" && assign.Op != "=" {
 		sa.checkCompoundAssignOp(assign, sym.Type, assign.Expr)
 		sa.analyzeNode(assign.Expr)
@@ -1297,6 +1315,20 @@ func (sa *SemanticAnalyzer) analyzeAssign(assign *front.Assign) front.Node {
 		return assign
 	}
 	return assign
+}
+
+// exprName — человекочитаемое имя выражения для сообщений об ошибках.
+func (sa *SemanticAnalyzer) exprName(node front.Node) string {
+	switch n := node.(type) {
+	case *front.Ident:
+		return n.Name
+	case *front.FieldAccess:
+		return n.Object + "." + n.Field
+	case *front.ArrayIndex:
+		return n.Name + "[...]"
+	default:
+		return "expr"
+	}
 }
 
 func (sa *SemanticAnalyzer) checkCompoundAssignOp(assign *front.Assign, symType string, expr front.Node) {
