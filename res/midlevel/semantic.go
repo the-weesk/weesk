@@ -80,6 +80,7 @@ func (sa *SemanticAnalyzer) registerImportedFunctions() {
 		if !front.IsExportable(fn) {
 			continue
 		}
+		// Квалифицированное имя (alias.name / module.name) доступно всегда.
 		for _, imp := range sa.Program.Imports {
 			if !sa.importProvidesFunc(imp, fn) {
 				continue
@@ -88,7 +89,21 @@ func (sa *SemanticAnalyzer) registerImportedFunctions() {
 			if _, exists := sa.ImportedFuncs[key]; !exists {
 				sa.ImportedFuncs[key] = fn
 			}
-			if imp.All {
+		}
+		// Голое имя: сначала selective { ... }, затем '#'.
+		// '&alias' голых имён не даёт вообще.
+		for _, pass := range []int{0, 1} {
+			for _, imp := range sa.Program.Imports {
+				selective := len(imp.Items) > 0
+				if (pass == 0) != selective {
+					continue
+				}
+				if !sa.importAllowsBare(imp, fn.Name) {
+					continue
+				}
+				if !sa.importProvidesFunc(imp, fn) {
+					continue
+				}
 				if _, exists := sa.ImportedFuncs[fn.Name]; !exists {
 					sa.ImportedFuncs[fn.Name] = fn
 				}
@@ -1308,6 +1323,25 @@ func (sa *SemanticAnalyzer) checkCompoundAssignOp(assign *front.Assign, symType 
 		sa.addError("1510",
 			fmt.Sprintf("Cannot apply '%s' to char and '%s'", assign.Op, exprType),
 			assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+		return
+	}
+	// Массивы: + и += делают push (копия + добавление элемента)
+	if utils.IsArrayType(symType) && op == "+" {
+		if exprType == "void" {
+			sa.addError("1542",
+				fmt.Sprintf("Cannot push null to array '%s'", assign.Name),
+				assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+			return
+		}
+		elemType := utils.ParseArrayElemType(symType)
+		if elemType == "" {
+			elemType = "any"
+		}
+		if exprType != elemType && exprType != "any" && exprType != "" {
+			sa.addError("1510",
+				fmt.Sprintf("Cannot push '%s' to array of '%s'", exprType, elemType),
+				assign.GetLine(), assign.GetColumn(), sa.CurrentFile)
+		}
 		return
 	}
 	if sa.isNumericType(symType) {

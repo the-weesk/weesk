@@ -1935,6 +1935,17 @@ func (p *Pipeline) processCompoundAssign(assign *front.Assign, irFn *IRFunction)
 	if skType == "char" && op == "+" {
 		return
 	}
+	// Массивы: += делает push (копия массива + добавление элемента)
+	if utils.IsArrayType(skType) && op == "+" {
+		result := p.processArrayAddName(assignName, assign.Expr, irFn)
+		irFn.Instructions = append(irFn.Instructions, IRInstruction{
+			Op:         OpAssign,
+			Result:     assignName,
+			Arg1:       result.Var,
+			ReturnType: skType,
+		})
+		return
+	}
 
 	rightTyped := rightVal
 	if skType != exprType && exprType != "any" && exprType != "" {
@@ -4861,23 +4872,46 @@ func (p *Pipeline) resolveFunction(name, receiver string) *front.Function {
 	// Это НЕ неоднозначность, если это одна и та же функция (совпадает
 	// хеш-имя). Разные функции с одним именем в глобальной области — ошибка.
 	var found *front.Function
-	for _, imp := range p.Program.Imports {
-		if !imp.All {
-			continue
+	for _, pass := range []int{0, 1} {
+		for _, imp := range p.Program.Imports {
+			selective := len(imp.Items) > 0
+			if (pass == 0) != selective {
+				continue
+			}
+			if !p.importAllowsBare(imp, name) {
+				continue
+			}
+			fn := p.findInImport(imp, name)
+			if fn == nil {
+				continue
+			}
+			if found != nil && p.cNameOf(found) != p.cNameOf(fn) {
+				return nil
+			}
+			found = fn
 		}
-		fn := p.findInImport(imp, name)
-		if fn == nil {
-			continue
+		if found != nil {
+			return found
 		}
-		if found != nil && p.cNameOf(found) != p.cNameOf(fn) {
-			return nil
-		}
-		found = fn
-	}
-	if found != nil {
-		return found
 	}
 	return nil
+}
+
+// importAllowsBare — видно ли имя без квалификации в данном импорте.
+// Приоритет: selective { ... } > '#' > '&alias' (алиас даёт только квалификацию).
+func (p *Pipeline) importAllowsBare(imp *front.Import, name string) bool {
+	if imp == nil {
+		return false
+	}
+	if len(imp.Items) > 0 {
+		for _, it := range imp.Items {
+			if it != nil && it.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	return imp.All
 }
 
 func (p *Pipeline) findInImport(imp *front.Import, name string) *front.Function {
