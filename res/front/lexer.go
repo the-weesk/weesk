@@ -464,6 +464,7 @@ func (l *Lexer) readIdent() Token {
 		"void":     TOKEN_KEYWORD,
 		"int":      TOKEN_KEYWORD,
 		"uwee":     TOKEN_KEYWORD,
+		"enum":     TOKEN_KEYWORD,
 		"wee":      TOKEN_KEYWORD,
 		"long":     TOKEN_KEYWORD,
 		"char":     TOKEN_KEYWORD,

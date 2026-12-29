@@ -28,9 +28,10 @@ type SemanticAnalyzer struct {
 	RefVars          map[string]bool
 	CurrentObject    *front.ObjectDecl
 	CurrentClass     *front.ClassDecl
-	EnumTypes        map[string]*front.EnumDecl   // имя enum → decl
-	enumValueOwner   map[string]string            // имя значения → имя enum
-	enumValueOrdinal map[string]int               // имя значения → порядковый номер
+	EnumTypes        map[string]*front.EnumDecl // имя enum → decl
+	enumValueOwner   map[string]string          // имя значения → имя enum
+	enumValueOrdinal map[string]int             // имя значения → порядковый номер
+	enumValueAmbig   map[string]bool
 	qualObjects      map[string]*front.ObjectDecl // "mod.A" → объект
 	qualEnums        map[string]*front.EnumDecl   // "mod.E" → enum
 }
@@ -49,6 +50,7 @@ func NewSemanticAnalyzer(prog *front.Program) *SemanticAnalyzer {
 		EnumTypes:        make(map[string]*front.EnumDecl),
 		enumValueOwner:   make(map[string]string),
 		enumValueOrdinal: make(map[string]int),
+		enumValueAmbig:   make(map[string]bool),
 		qualObjects:      make(map[string]*front.ObjectDecl),
 		qualEnums:        make(map[string]*front.EnumDecl),
 	}
@@ -737,6 +739,9 @@ func (sa *SemanticAnalyzer) analyzeFieldAccess(fa *front.FieldAccess) front.Node
 			return fa
 		}
 		sa.checkObjectField(sa.CurrentObject, fa.Field, fa.GetLine(), fa.GetColumn())
+		return fa
+	}
+	if _, handled := sa.enumQualifiedValue(fa.Object, fa.Field, true, fa.GetLine(), fa.GetColumn()); handled {
 		return fa
 	}
 	if sa.RefVars[fa.Object] {
@@ -1700,6 +1705,11 @@ func (sa *SemanticAnalyzer) analyzeIdent(ident *front.Ident) front.Node {
 		return ident
 	}
 	if _, ok := sa.enumValueOwner[ident.Name]; ok {
+		if sa.enumValueAmbig[ident.Name] {
+			sa.addError("0741",
+				fmt.Sprintf("Enum value '%s' is ambiguous — qualify it: <Enum>.%s", ident.Name, ident.Name),
+				ident.GetLine(), ident.GetColumn(), sa.CurrentFile)
+		}
 		return ident
 	}
 	if ident.Name == "this" || ident.Name == "self" {
@@ -2066,8 +2076,8 @@ func (sa *SemanticAnalyzer) analyzeCall(call *front.CallExpr) front.Node {
 		return call
 	}
 
-	debug.Debug("DEBUG: Found func %p, dep=%v, tip=%q\n", targetFunc, targetFunc.Deprecated, targetFunc.DeprecatedTip)
-	debug.Debug("DEBUG: Deprecated=%v File=%s\n", targetFunc.Deprecated, targetFunc.File)
+	debug.Debug("Found func %p, dep=%v, tip=%q\n", targetFunc, targetFunc.Deprecated, targetFunc.DeprecatedTip)
+	debug.Debug("Deprecated=%v File=%s\n", targetFunc.Deprecated, targetFunc.File)
 	if targetFunc.Deprecated && sa.isUserFile(targetFunc.File) {
 		tip := targetFunc.DeprecatedTip
 		if tip == "" {
@@ -2207,6 +2217,7 @@ func (sa *SemanticAnalyzer) analyzeCase(caseStmt *front.CaseStmt) front.Node {
 	seenPatterns := make(map[string]bool)
 	for _, branch := range caseStmt.Branches {
 		for _, pat := range branch.Patterns {
+			sa.analyzeNode(pat)
 			patternType := sa.getNodeType(pat)
 			if patternType != valueType && patternType != "" {
 				sa.addError("1525",
@@ -2440,6 +2451,9 @@ func (sa *SemanticAnalyzer) getNodeType(node front.Node) string {
 			return "bool"
 		}
 		if owner, ok := sa.enumValueOwner[n.Name]; ok {
+			if sa.enumValueAmbig[n.Name] {
+				return ""
+			}
 			return owner
 		}
 		sym := sa.CurrentScope.Resolve(n.Name)
@@ -2448,6 +2462,9 @@ func (sa *SemanticAnalyzer) getNodeType(node front.Node) string {
 		}
 		return ""
 	case *front.FieldAccess:
+		if owner, handled := sa.enumQualifiedValue(n.Object, n.Field, false, n.GetLine(), n.GetColumn()); handled {
+			return owner
+		}
 		if n.Object == "this" {
 			if f := sa.objectField(sa.CurrentObject, n.Field); f != nil {
 				return f.Type
@@ -3950,9 +3967,9 @@ func (sa *SemanticAnalyzer) registerEnumDecl(ed *front.EnumDecl) {
 		}
 		seen[v.Name] = true
 		if prev, ok := sa.enumValueOwner[v.Name]; ok {
-			sa.addError("1500",
-				fmt.Sprintf("Enum value '%s' already used by enum '%s'", v.Name, prev),
-				v.GetLine(), v.GetColumn(), ed.File)
+			if prev != ed.Name {
+				sa.enumValueAmbig[v.Name] = true
+			}
 			continue
 		}
 		sa.enumValueOwner[v.Name] = ed.Name
@@ -3968,4 +3985,69 @@ func (sa *SemanticAnalyzer) enumOrdinal(valueName string) (string, int, bool) {
 		return "", 0, false
 	}
 	return owner, sa.enumValueOrdinal[valueName], true
+}
+
+func (sa *SemanticAnalyzer) enumValueIn(ed *front.EnumDecl, name string) (int, bool) {
+	if ed == nil {
+		return 0, false
+	}
+	for i, v := range ed.Values {
+		if v != nil && v.Name == name {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// enumQualifiedValue — Node.KK / mod.Node.KK / mod.KK.
+// handled=false → это не enum-доступ, пусть разбирают другие ветки.
+func (sa *SemanticAnalyzer) enumQualifiedValue(object, field string, report bool, line, col int) (string, bool) {
+	if ed := sa.EnumTypes[object]; ed != nil {
+		if _, ok := sa.enumValueIn(ed, field); ok {
+			return ed.Name, true
+		}
+		if report {
+			sa.addError("0742", fmt.Sprintf("Enum '%s' has no value '%s'", object, field), line, col, sa.CurrentFile)
+		}
+		return "", true
+	}
+	if ed := sa.qualEnums[object]; ed != nil {
+		if _, ok := sa.enumValueIn(ed, field); ok {
+			return ed.Name, true
+		}
+		if report {
+			sa.addError("0742", fmt.Sprintf("Enum '%s' has no value '%s'", object, field), line, col, sa.CurrentFile)
+		}
+		return "", true
+	}
+	for _, imp := range sa.Program.Imports {
+		alias := sa.importQualifier(imp)
+		if alias != object {
+			continue
+		}
+		var found *front.EnumDecl
+		count := 0
+		for qn, ed := range sa.qualEnums {
+			if !strings.HasPrefix(qn, alias+".") {
+				continue
+			}
+			if _, ok := sa.enumValueIn(ed, field); ok {
+				found = ed
+				count++
+			}
+		}
+		if count == 1 {
+			return found.Name, true
+		}
+		if count > 1 {
+			if report {
+				sa.addError("0741",
+					fmt.Sprintf("Enum value '%s' is ambiguous in module '%s' — qualify it: %s.<Enum>.%s", field, alias, alias, field),
+					line, col, sa.CurrentFile)
+			}
+			return "", true
+		}
+		return "", false
+	}
+	return "", false
 }

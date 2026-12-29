@@ -32,6 +32,8 @@ type Pipeline struct {
 	enumDecls         map[string]*front.EnumDecl
 	enumValueOwner    map[string]string
 	enumValueOrdinal  map[string]int
+	enumValueAmbig    map[string]bool
+	qualEnums         map[string]*front.EnumDecl
 	objDecls          map[string]*front.ObjectDecl
 	classDecls        map[string]*front.ClassDecl
 	currentObject     *front.ObjectDecl
@@ -60,22 +62,31 @@ func (p *Pipeline) Process() *IRProgram {
 	p.enumDecls = make(map[string]*front.EnumDecl)
 	p.enumValueOwner = make(map[string]string)
 	p.enumValueOrdinal = make(map[string]int)
+	p.enumValueAmbig = make(map[string]bool)
+	p.qualEnums = make(map[string]*front.EnumDecl)
 	for _, ed := range p.Program.Enums {
-		if ed == nil {
-			continue
-		}
-		p.enumDecls[ed.Name] = ed
-		irEd := IREnumDecl{Name: ed.Name}
-		for _, v := range ed.Values {
-			if v == nil {
+		p.registerEnum(ed)
+	}
+	if p.ImportManager != nil {
+		for _, imp := range p.Program.Imports {
+			mod := p.ImportManager.GetLoadedModule(imp.Path)
+			if mod == nil {
 				continue
 			}
-			ordinal := len(irEd.Values)
-			p.enumValueOwner[v.Name] = ed.Name
-			p.enumValueOrdinal[v.Name] = ordinal
-			irEd.Values = append(irEd.Values, v.Name)
+			qual := imp.Alias
+			if qual == "" {
+				qual = front.GetModuleName(imp.Path)
+			}
+			for _, ed := range mod.Enums {
+				if ed == nil || !ed.IsExport {
+					continue
+				}
+				p.qualEnums[qual+"."+ed.Name] = ed
+				if p.importAllowsBare(imp, ed.Name) {
+					p.registerEnum(ed)
+				}
+			}
 		}
-		p.IR.EnumDecls = append(p.IR.EnumDecls, irEd)
 	}
 	p.objDecls = make(map[string]*front.ObjectDecl)
 	p.classDecls = make(map[string]*front.ClassDecl)
@@ -1007,6 +1018,18 @@ func (p *Pipeline) processContinue(irFn *IRFunction) {
 // ============================================================================
 
 func (p *Pipeline) processFieldAccess(fa *front.FieldAccess, irFn *IRFunction) IRValue {
+	if owner, ordinal, ok := p.enumQualifiedValue(fa.Object, fa.Field); ok {
+		result := p.newTemp()
+		irFn.Locals = append(irFn.Locals, IRLocal{Type: owner, Name: result})
+		irFn.VarTypes[result] = owner
+		irFn.Instructions = append(irFn.Instructions, IRInstruction{
+			Op:         OpConstInt,
+			Result:     result,
+			Arg1:       strconv.Itoa(ordinal),
+			ReturnType: owner,
+		})
+		return IRValue{Type: owner, Var: result}
+	}
 	if fa.Object == "this" && p.currentObject != nil {
 		return p.emitObjectFieldGet(irFn.ReceiverParam, fa.Field, p.currentObject, irFn)
 	}
@@ -3111,7 +3134,7 @@ func (p *Pipeline) processCallExpr(call *front.CallExpr, irFn *IRFunction) IRVal
 	if v, ok := p.tryProcessMethodCall(call, irFn); ok {
 		return v
 	}
-	debug.Debug("DEBUG: call.Receiver=%q, imports=%d\n", call.Receiver, len(p.Program.Imports))
+	debug.Debug("call.Receiver=%q, imports=%d\n", call.Receiver, len(p.Program.Imports))
 	isModuleCall := false
 	if call.Receiver != "" {
 		if _, isVar := irFn.VarTypes[call.Receiver]; !isVar {
@@ -4140,6 +4163,9 @@ func (p *Pipeline) getExprType(expr front.Node, irFn *IRFunction) string {
 	case *front.ObjectInstance:
 		return "Object"
 	case *front.FieldAccess:
+		if owner, _, ok := p.enumQualifiedValue(n.Object, n.Field); ok {
+			return owner
+		}
 		if n.Object == "this" && p.currentObject != nil {
 			return p.objectFieldType(p.currentObject, n.Field)
 		}
@@ -5488,4 +5514,84 @@ func irEnumDecl(ir *IRProgram, name string) *IREnumDecl {
 // enumToStringName — имя C-хелпера, печатающего имя значения enum.
 func enumToStringName(name string) string {
 	return "wsk_enum_" + utils.SanitizeCIdent(name) + "_to_string"
+}
+
+func (p *Pipeline) registerEnum(ed *front.EnumDecl) {
+	if ed == nil {
+		return
+	}
+	if _, exists := p.enumDecls[ed.Name]; exists {
+		return
+	}
+	p.enumDecls[ed.Name] = ed
+	irEd := IREnumDecl{Name: ed.Name}
+	for _, v := range ed.Values {
+		if v == nil {
+			continue
+		}
+		ordinal := len(irEd.Values)
+		if prev, ok := p.enumValueOwner[v.Name]; ok {
+			if prev != ed.Name {
+				p.enumValueAmbig[v.Name] = true
+			}
+		} else {
+			p.enumValueOwner[v.Name] = ed.Name
+			p.enumValueOrdinal[v.Name] = ordinal
+		}
+		irEd.Values = append(irEd.Values, v.Name)
+	}
+	p.IR.EnumDecls = append(p.IR.EnumDecls, irEd)
+}
+
+func (p *Pipeline) enumValueIn(ed *front.EnumDecl, name string) (int, bool) {
+	if ed == nil {
+		return 0, false
+	}
+	for i, v := range ed.Values {
+		if v != nil && v.Name == name {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func (p *Pipeline) enumQualifiedValue(object, field string) (string, int, bool) {
+	if ed := p.enumDecls[object]; ed != nil {
+		if i, ok := p.enumValueIn(ed, field); ok {
+			return ed.Name, i, true
+		}
+		return "", 0, false
+	}
+	if ed := p.qualEnums[object]; ed != nil {
+		if i, ok := p.enumValueIn(ed, field); ok {
+			return ed.Name, i, true
+		}
+		return "", 0, false
+	}
+	for _, imp := range p.Program.Imports {
+		qual := imp.Alias
+		if qual == "" {
+			qual = front.GetModuleName(imp.Path)
+		}
+		if qual != object {
+			continue
+		}
+		var found *front.EnumDecl
+		ord, count := 0, 0
+		for qn, ed := range p.qualEnums {
+			if !strings.HasPrefix(qn, object+".") {
+				continue
+			}
+			if i, ok := p.enumValueIn(ed, field); ok {
+				found = ed
+				ord = i
+				count++
+			}
+		}
+		if count == 1 {
+			return found.Name, ord, true
+		}
+		return "", 0, false
+	}
+	return "", 0, false
 }

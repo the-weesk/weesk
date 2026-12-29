@@ -992,9 +992,9 @@ func buildProject() {
 		return
 	}
 
-	debug.Debug("DEBUG: mainProg.Imports count = %d\n", len(mainProg.Imports))
+	debug.Debug("mainProg.Imports count = %d\n", len(mainProg.Imports))
 	for _, imp := range mainProg.Imports {
-		debug.Debug("DEBUG: Import Path=%s Alias=%s\n", imp.Path, imp.Alias)
+		debug.Debug("Import Path=%s Alias=%s\n", imp.Path, imp.Alias)
 	}
 
 	if showTokens {

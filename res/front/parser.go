@@ -9,7 +9,6 @@ import (
 )
 
 type Parser struct {
-	typeNames        map[string]bool // enum-имена, допустимые в позиции типа
 	selectivePaths   map[string]bool // модули, уже импортированные селективно
 	lexer            *Lexer
 	current          Token
@@ -33,6 +32,17 @@ func (p *Parser) match(tt TokenType) bool {
 		return true
 	}
 	return false
+}
+
+// peekNext — токен сразу за p.peek, без сдвига состояния парсера.
+func (p *Parser) peekNext() Token {
+	lexPos, lexLine, lexCol, lexComment := p.lexer.Snapshot()
+	savedCurrent, savedPeek := p.current, p.peek
+	p.advance()
+	next := p.peek
+	p.lexer.Restore(lexPos, lexLine, lexCol, lexComment)
+	p.current, p.peek = savedCurrent, savedPeek
+	return next
 }
 
 func (p *Parser) pos() Position {
@@ -96,8 +106,10 @@ func expectErrorInfo(tt TokenType) (string, string) {
 }
 
 func (p *Parser) isType(token Token) bool {
-	if token.Type == TOKEN_IDENT && p.typeNames[token.Literal] {
-		return true
+	// Имя типа — любой идентификатор, КРОМЕ известных значений enum:
+	// значение enum в позиции типа/паттерна — это значение, не инстанс.
+	if token.Type == TOKEN_IDENT {
+		return !p.enumValueNames[token.Literal]
 	}
 	switch token.Literal {
 	case "void", "int", "uwee", "wee", "long", "string", "float", "double", "bool", "char", "arr", "dict", "any", "T", "Object":
@@ -116,7 +128,6 @@ func (p *Parser) Parse() *Program {
 	p.objectNames = make(map[string]bool)
 	p.qualObjectNames = make(map[string]bool)
 	p.importQualifiers = make(map[string]bool)
-	p.typeNames = make(map[string]bool)
 	p.enumValueNames = make(map[string]bool)
 	p.selectivePaths = make(map[string]bool)
 	prog := &Program{
@@ -145,6 +156,7 @@ func (p *Parser) Parse() *Program {
 	// const Type *name = ...      → глобальная константа (приватная)
 	// new Name{...} inherit P     → объявление error-типа
 	for {
+		debug.Debug("Second loop top: peek=%q type=%s hasErrors=%v hasFatal=%v\n", p.peek.Literal, p.peek.Type, p.hasErrors, errors.HasFatal())
 		if p.hasErrors || errors.HasFatal() {
 			break
 		}
@@ -187,12 +199,12 @@ func (p *Parser) Parse() *Program {
 		}
 		// enum Name { ... }
 		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "enum" {
+			debug.Debug("Parse first loop: found 'enum' keyword\n")
 			pos := p.pos()
 			p.advance() // enum
 			ed := p.parseEnumDecl(pos)
 			if ed != nil {
 				prog.Enums = append(prog.Enums, ed)
-				p.typeNames[ed.Name] = true
 			}
 			if errors.HasFatal() {
 				return prog
@@ -243,11 +255,11 @@ func (p *Parser) Parse() *Program {
 		}
 		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "enum" {
 			pos := p.pos()
-			p.advance() // enum
+			p.advance()
+			debug.Debug("Parse: first loop, peek=%s (%s)\n", p.peek.Literal, p.peek.Type) // enum
 			ed := p.parseEnumDecl(pos)
 			if ed != nil {
 				prog.Enums = append(prog.Enums, ed)
-				p.typeNames[ed.Name] = true
 			}
 			continue
 		}
@@ -670,7 +682,7 @@ func (p *Parser) parseFunction() *Function {
 		return nil
 	}
 
-	debug.Debug("DEBUG: Created func %p, dep=%v, tip=%q\n", &Function{Position: pos,
+	debug.Debug("Created func %p, dep=%v, tip=%q\n", &Function{Position: pos,
 		NamePos:       namePos,
 		Name:          name,
 		ReturnType:    retType,
@@ -859,7 +871,8 @@ func (p *Parser) parseStatement() Node {
 		return p.parseIncludeC()
 
 	case TOKEN_IDENT:
-		if p.typeNames[p.peek.Literal] {
+		// `Type name ...` — объявление; иначе присваивание/вызов/индекс.
+		if p.peekNext().Type == TOKEN_IDENT {
 			return p.parseVarDecl()
 		}
 		return p.parseAssignmentOrCall()
@@ -1419,6 +1432,7 @@ func (p *Parser) parseCase() Node {
 		}
 
 		patterns := []Node{}
+		debug.Debug("parseCase: about to parse pattern, peek=%s (type=%s), enumValueNames=%v\n", p.peek.Literal, p.peek.Type, p.enumValueNames)
 		if p.peek.Type == TOKEN_LPAREN {
 			p.advance()
 
@@ -1452,11 +1466,12 @@ func (p *Parser) parseCase() Node {
 			patterns = append(patterns, pat)
 		}
 
+		debug.Debug("parseCase: parsed %d pattern(s), peek=%s (type=%s)\n", len(patterns), p.peek.Literal, p.peek.Type)
 		body := p.parseBlock()
 		if body == nil {
 			return nil
 		}
-
+		debug.Debug("parseCase: parsed body block\n")
 		branches = append(branches, &CaseBranch{
 			Position: branchPos,
 			Patterns: patterns,
@@ -2462,12 +2477,16 @@ func (p *Parser) parsePrimary() Node {
 		}
 
 		if p.peek.Type == TOKEN_LBRACE {
+			debug.Debug("parsePrimary: IDENT '%s' followed by '{', objectNames=%v, enumValueNames=%v\n", name, p.objectNames, p.enumValueNames)
 			if p.objectNames[name] {
+				debug.Debug("parsePrimary: '%s' is object name\n", name)
 				return p.parseObjectInstance(name, pos)
 			}
 			if p.enumValueNames[name] {
+				debug.Debug("parsePrimary: '%s' is enum value, returning Ident\n", name)
 				return &Ident{Position: pos, Name: name}
 			}
+			debug.Debug("parsePrimary: '%s' not found in objectNames or enumValueNames, parsing as error instance\n", name)
 			return p.parseErrorInstance(name, pos)
 		}
 
@@ -2630,7 +2649,7 @@ func (p *Parser) parseArrayType() string {
 	p.advance()
 
 	var innerType string
-	if p.peek.Type == TOKEN_IDENT && p.typeNames[p.peek.Literal] {
+	if p.peek.Type == TOKEN_IDENT {
 		innerType = p.peek.Literal
 		p.advance()
 	} else if p.peek.Type == TOKEN_KEYWORD {
@@ -3369,16 +3388,6 @@ func (p *Parser) parseClassDecl(pos Position) *ClassDecl {
 	return cd
 }
 
-// AddTypeName регистрирует имя типа (enum), пришедшее из импорта.
-// Вызывается слоем импортов до разбора тел: парсер должен знать,
-// что `Name x = VAL` — объявление, а не вызов.
-func (p *Parser) AddTypeName(name string) {
-	if p.typeNames == nil {
-		p.typeNames = make(map[string]bool)
-	}
-	p.typeNames[name] = true
-}
-
 // parseImportTail — '&alias' и/или '{ ... }' после пути, в любом порядке.
 func (p *Parser) parseImportTail(imp *Import) {
 	if p.selectivePaths == nil {
@@ -3467,6 +3476,8 @@ func (p *Parser) parseImportTail(imp *Import) {
 
 // parseEnumDecl разбирает enum [*]Name { Val, VAL } (после `enum`).
 func (p *Parser) parseEnumDecl(pos Position) *EnumDecl {
+	debug.Debug("parseEnumDecl: ENTERED, hasErrors=%v, hasFatal=%v, peek=%s(%s)\n", p.hasErrors, errors.HasFatal(), p.peek.Literal, p.peek.Type)
+	debug.Debug("parseEnumDecl: ENTERED, peek=%s (%s)\n", p.peek.Literal, p.peek.Type)
 	if p.hasErrors || errors.HasFatal() {
 		return nil
 	}
@@ -3528,6 +3539,8 @@ func (p *Parser) parseEnumDecl(pos Position) *EnumDecl {
 			p.enumValueNames = make(map[string]bool)
 		}
 		p.enumValueNames[vname] = true
+		debug.Debug("parseEnumDecl: registered '%s', map now has %d entries\n", vname, len(p.enumValueNames))
+		debug.Debug("parseEnumDecl: registered enum value '%s' for enum '%s'\n", vname, name)
 		ed.Values = append(ed.Values, &EnumValue{Position: vpos, Name: vname})
 		if p.peek.Type == TOKEN_COMMA || p.peek.Type == TOKEN_SEMICOLON {
 			p.advance()
@@ -3602,4 +3615,13 @@ func (p *Parser) parseObjectInstance(name string, pos Position) Node {
 		ObjectName: name,
 		Fields:     fields,
 	}
+}
+
+// AddEnumValue регистрирует имя значения enum из импорта.
+// Нужно, чтобы `VAL {` разбиралось как значение + блок, а не error-инстанс.
+func (p *Parser) AddEnumValue(name string) {
+	if p.enumValueNames == nil {
+		p.enumValueNames = make(map[string]bool)
+	}
+	p.enumValueNames[name] = true
 }

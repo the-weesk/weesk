@@ -191,7 +191,11 @@ func (im *ImportManager) LoadMain(path string) (*Program, error) {
 					if enum.Name == item.Name && enum.IsExport {
 						im.importedEnums = append(im.importedEnums, enum)
 						im.selectiveNames[item.Name] = imp.Path
-						parser.AddTypeName(enum.Name) // Регистрируем как тип
+						for _, v := range enum.Values {
+							if v != nil {
+								parser.AddEnumValue(v.Name)
+							}
+						}
 						found = true
 						break
 					}
@@ -248,7 +252,11 @@ func (im *ImportManager) LoadMain(path string) (*Program, error) {
 		for _, enum := range subProg.Enums {
 			if enum.IsExport {
 				im.importedEnums = append(im.importedEnums, enum)
-				parser.AddTypeName(enum.Name)
+				for _, v := range enum.Values {
+					if v != nil {
+						parser.AddEnumValue(v.Name)
+					}
+				}
 				if isGlobal {
 					im.enumAliases[enum.Name] = enum.Name
 				} else {

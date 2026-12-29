@@ -615,6 +615,8 @@ var ErrorCodes = map[string]ErrorCode{
 	"0738": {Code: "0738", Message: "Duplicate enum value", Description: "The same value name appears more than once in an enum.", Tip: "Remove the duplicate."},
 	"0739": {Code: "0739", Message: "Expected '}' after enum values", Description: "The enum value list was not closed with '}'.", Tip: "Add '}' at the end."},
 	"0740": {Code: "0740", Message: "'enum' only at module level", Description: "Enum types are declared at the top level of a module.", Tip: "Move the declaration outside any function."},
+	"0741": {Code: "0741", Message: "Ambiguous enum value", Description: "Several visible enums declare this value. A bare name is only allowed when exactly one enum has it.", Tip: "Qualify the value: 'Node.KK', 'mod.KK' or 'mod.Node.KK'."},
+	"0742": {Code: "0742", Message: "Enum has no value", Description: "The enum type does not declare this value.", Tip: "Check the value name and the enum declaration."},
 
 	// ============================================================================
 	// 1500-1599: Semantic errors
