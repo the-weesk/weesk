@@ -163,6 +163,12 @@ func (sa *SemanticAnalyzer) Analyze() bool {
 	sa.ErrorTypes["Error"] = errorDecl
 	sa.GlobalScope.Define("Error", SYM_CONST, "Error", true)
 
+	// Enum — типы, поэтому регистрируются ДО всего, что проверяет типы полей:
+	// error-типы, классы и объекты могут иметь поле типа enum.
+	for _, ed := range sa.Program.Enums {
+		sa.registerEnumDecl(ed)
+	}
+	sa.registerImportedObjectsEnums()
 	for _, decl := range sa.Program.ErrorDecls {
 		sa.registerErrorDecl(decl)
 	}
@@ -172,10 +178,6 @@ func (sa *SemanticAnalyzer) Analyze() bool {
 	for _, od := range sa.Program.Objects {
 		sa.registerObjectDecl(od)
 	}
-	for _, ed := range sa.Program.Enums {
-		sa.registerEnumDecl(ed)
-	}
-	sa.registerImportedObjectsEnums()
 	sa.registerGlobalVars()
 
 	for _, fn := range sa.Program.Functions {
@@ -3622,9 +3624,13 @@ func (sa *SemanticAnalyzer) warnIfDeprecated(fn *front.Function, name string, li
 func (sa *SemanticAnalyzer) analyzeRef(unary *front.UnaryExpr) front.Node {
 	id, ok := unary.Expr.(*front.Ident)
 	if !ok {
-		sa.addError("1590", "'&' requires a variable or object name",
-			unary.GetLine(), unary.GetColumn(), sa.CurrentFile)
+		// &значение — ссылка на временное значение (литерал/выражение).
+		// Оно материализуется в локал, запись в него не влияет на вызывающего.
 		sa.analyzeNode(unary.Expr)
+		if sa.getNodeType(unary.Expr) == "void" {
+			sa.addError("1590", "'&' cannot be applied to a void value",
+				unary.GetLine(), unary.GetColumn(), sa.CurrentFile)
+		}
 		return unary
 	}
 	if id.Name == "this" || id.Name == "self" {

@@ -79,6 +79,7 @@ func (cg *CodeGenerator) Generate() string {
 	}
 	cg.writeRuntime()
 	cg.writeTypes()
+	cg.writeEnumHelpers()
 	cg.writeAsyncRuntime()
 	if cg.IR.InlineC != "" {
 		cg.writeLine("// Inline C code")
@@ -1569,7 +1570,7 @@ func (cg *CodeGenerator) renderGlobalArray(name string, init IRGlobalInit, prelu
 	if elemType == "" {
 		elemType = "any"
 	}
-	cElem, elemTypeCode, ok := cElemTypeForArray(elemType)
+	cElem, elemTypeCode, ok := cElemTypeForArray(cg.IR, elemType)
 	if !ok {
 		return "WSK_NULL_arr"
 	}
@@ -1585,7 +1586,7 @@ func (cg *CodeGenerator) renderGlobalArray(name string, init IRGlobalInit, prelu
 		builder.WriteString(cg.renderGlobalInitRec(name, elemType, el, prelude))
 	}
 	if len(init.Elements) == 0 {
-		builder.WriteString(cZeroInitForArrayElem(elemType))
+		builder.WriteString(cZeroInitForArrayElem(cg.IR, elemType))
 	}
 	builder.WriteString("};\n")
 	n := len(init.Elements)
@@ -2376,6 +2377,9 @@ func (cg *CodeGenerator) emitCast(ins *IRInstruction) {
 }
 
 func (cg *CodeGenerator) toStringFrom(srcType, v string) string {
+	if irEnumDecl(cg.IR, srcType) != nil {
+		return fmt.Sprintf("%s(%s)", enumToStringName(srcType), v)
+	}
 	switch {
 	case srcType == "int":
 		return fmt.Sprintf("wsk_int_to_string(%s)", v)
@@ -2697,6 +2701,9 @@ func (cg *CodeGenerator) copyExpr(wskType, fromVar string) string {
 }
 
 func (cg *CodeGenerator) arrayElemSizeAndCode(wskType string) (string, int) {
+	if irEnumDecl(cg.IR, wskType) != nil {
+		return "sizeof(wsk_int)", 0
+	}
 	if utils.IsArrayType(wskType) {
 		return "sizeof(wsk_arr)", 6
 	}
@@ -2724,6 +2731,9 @@ func (cg *CodeGenerator) arrayElemSizeAndCode(wskType string) (string, int) {
 }
 
 func (cg *CodeGenerator) arrayPushCall(arrVar, elemType, elemVar string) (string, string) {
+	if irEnumDecl(cg.IR, elemType) != nil {
+		return "wsk_array_push_int", arrVar + ".value, " + elemVar
+	}
 	if elemType == "any" || utils.IsUnionType(elemType) {
 		return "wsk_array_push_any", arrVar + ".value, " + elemVar
 	}
@@ -2785,6 +2795,9 @@ func (cg *CodeGenerator) emitCall(ins *IRInstruction) {
 }
 
 func (cg *CodeGenerator) typeToC(typ string) string {
+	if irEnumDecl(cg.IR, typ) != nil {
+		return "wsk_int"
+	}
 	if typ == "Object" {
 		return "wsk_Object"
 	}
@@ -3162,4 +3175,25 @@ func (cg *CodeGenerator) writeFunctionTable() {
 		cg.writeLine(fmt.Sprintf("// %s = %s.%s  (%s:%d)", info.CName, mod, info.Name, info.File, info.Line))
 	}
 	cg.writeLine("")
+}
+
+// writeEnumHelpers — печать имени значения enum по его ординалу.
+// static inline: неиспользуемый хелпер не даёт -Wunused-function.
+func (cg *CodeGenerator) writeEnumHelpers() {
+	if len(cg.IR.EnumDecls) == 0 {
+		return
+	}
+	cg.writeLine("// ==== Enum helpers ====")
+	for _, ed := range cg.IR.EnumDecls {
+		cg.writeLine(fmt.Sprintf("static inline wsk_string %s(wsk_int v) {", enumToStringName(ed.Name)))
+		cg.writeLine("    if (v.__is_null) return wsk_string_new(\"null\");")
+		cg.writeLine("    switch (v.value) {")
+		for i, name := range ed.Values {
+			cg.writeLine(fmt.Sprintf("        case %d: return wsk_string_new(%q);", i, name))
+		}
+		cg.writeLine("    }")
+		cg.writeLine("    return wsk_string_new(\"unknown\");")
+		cg.writeLine("}")
+		cg.writeLine("")
+	}
 }

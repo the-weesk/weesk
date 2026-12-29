@@ -18,6 +18,7 @@ type Parser struct {
 	FileName         string
 	objectNames      map[string]bool
 	qualObjectNames  map[string]bool // "mod.A" — квалифицированные объекты
+	enumValueNames   map[string]bool // значения enum: перед '{' это значение, не инстанс
 	importQualifiers map[string]bool // алиасы/имена модулей из use
 }
 
@@ -116,6 +117,7 @@ func (p *Parser) Parse() *Program {
 	p.qualObjectNames = make(map[string]bool)
 	p.importQualifiers = make(map[string]bool)
 	p.typeNames = make(map[string]bool)
+	p.enumValueNames = make(map[string]bool)
 	p.selectivePaths = make(map[string]bool)
 	prog := &Program{
 		Position:   p.pos(),
@@ -2463,6 +2465,9 @@ func (p *Parser) parsePrimary() Node {
 			if p.objectNames[name] {
 				return p.parseObjectInstance(name, pos)
 			}
+			if p.enumValueNames[name] {
+				return &Ident{Position: pos, Name: name}
+			}
 			return p.parseErrorInstance(name, pos)
 		}
 
@@ -3519,6 +3524,10 @@ func (p *Parser) parseEnumDecl(pos Position) *EnumDecl {
 			return nil
 		}
 		seen[vname] = true
+		if p.enumValueNames == nil {
+			p.enumValueNames = make(map[string]bool)
+		}
+		p.enumValueNames[vname] = true
 		ed.Values = append(ed.Values, &EnumValue{Position: vpos, Name: vname})
 		if p.peek.Type == TOKEN_COMMA || p.peek.Type == TOKEN_SEMICOLON {
 			p.advance()

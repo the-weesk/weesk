@@ -1,0 +1,3 @@
+! Fixed enums
+! Fixed case work with enums' values
+! Fixed links (now links works with literals)

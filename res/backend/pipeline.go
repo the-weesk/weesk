@@ -29,6 +29,9 @@ type Pipeline struct {
 	currentModule   string
 	scopeStack      []map[string]string
 	// True-OOP
+	enumDecls         map[string]*front.EnumDecl
+	enumValueOwner    map[string]string
+	enumValueOrdinal  map[string]int
 	objDecls          map[string]*front.ObjectDecl
 	classDecls        map[string]*front.ClassDecl
 	currentObject     *front.ObjectDecl
@@ -54,6 +57,26 @@ func NewPipeline(prog *front.Program, cfg *front.Config, ver string, im *front.I
 
 func (p *Pipeline) Process() *IRProgram {
 	p.IR.Config = p.cfg
+	p.enumDecls = make(map[string]*front.EnumDecl)
+	p.enumValueOwner = make(map[string]string)
+	p.enumValueOrdinal = make(map[string]int)
+	for _, ed := range p.Program.Enums {
+		if ed == nil {
+			continue
+		}
+		p.enumDecls[ed.Name] = ed
+		irEd := IREnumDecl{Name: ed.Name}
+		for _, v := range ed.Values {
+			if v == nil {
+				continue
+			}
+			ordinal := len(irEd.Values)
+			p.enumValueOwner[v.Name] = ed.Name
+			p.enumValueOrdinal[v.Name] = ordinal
+			irEd.Values = append(irEd.Values, v.Name)
+		}
+		p.IR.EnumDecls = append(p.IR.EnumDecls, irEd)
+	}
 	p.objDecls = make(map[string]*front.ObjectDecl)
 	p.classDecls = make(map[string]*front.ClassDecl)
 	p.objectMethodCName = make(map[string]string)
@@ -314,7 +337,7 @@ func (p *Pipeline) buildGlobalArray(name, elemType string, expr front.Node) (IRG
 	if elemType == "" {
 		elemType = "any"
 	}
-	if _, ok := cElemTypeCodeForArray(elemType); !ok {
+	if _, ok := cElemTypeCodeForArray(p.IR, elemType); !ok {
 		return IRGlobalInit{}, "1575",
 			fmt.Sprintf("Global constant '%s': array element type '%s' is not supported",
 				name, elemType),
@@ -415,7 +438,10 @@ func isSkHeapType(t string) bool {
 	return t == "string" || t == "dict" || t == "any" || t == "Object" || utils.IsArrayType(t)
 }
 
-func cElemTypeCodeForArray(elemType string) (int, bool) {
+func cElemTypeCodeForArray(ir *IRProgram, elemType string) (int, bool) {
+	if irEnumDecl(ir, elemType) != nil {
+		return 0, true
+	}
 	if utils.IsArrayType(elemType) {
 		return 6, true
 	}
@@ -442,7 +468,10 @@ func cElemTypeCodeForArray(elemType string) (int, bool) {
 	return 0, false
 }
 
-func cElemTypeForArray(elemType string) (string, int, bool) {
+func cElemTypeForArray(ir *IRProgram, elemType string) (string, int, bool) {
+	if irEnumDecl(ir, elemType) != nil {
+		return "wsk_int", 0, true
+	}
 	if utils.IsArrayType(elemType) {
 		return "wsk_arr", 6, true
 	}
@@ -469,7 +498,10 @@ func cElemTypeForArray(elemType string) (string, int, bool) {
 	return "", 0, false
 }
 
-func cZeroInitForArrayElem(elemType string) string {
+func cZeroInitForArrayElem(ir *IRProgram, elemType string) string {
+	if irEnumDecl(ir, elemType) != nil {
+		return "{ 0, 1 }"
+	}
 	if utils.IsArrayType(elemType) {
 		return "{ NULL, 1 }"
 	}
@@ -2717,6 +2749,18 @@ func (p *Pipeline) processIdent(n *front.Ident, irFn *IRFunction) IRValue {
 	if n.Name == "this" && p.currentObject != nil && irFn.ReceiverParam != "" {
 		return IRValue{Type: "Object", Var: irFn.ReceiverParam}
 	}
+	if owner, ok := p.enumValueOwner[n.Name]; ok {
+		result := p.newTemp()
+		irFn.Locals = append(irFn.Locals, IRLocal{Type: owner, Name: result})
+		irFn.VarTypes[result] = owner
+		irFn.Instructions = append(irFn.Instructions, IRInstruction{
+			Op:         OpConstInt,
+			Result:     result,
+			Arg1:       strconv.Itoa(p.enumValueOrdinal[n.Name]),
+			ReturnType: owner,
+		})
+		return IRValue{Type: owner, Var: result}
+	}
 	irName := p.resolveLocal(n.Name)
 	skType := irFn.VarTypes[irName]
 	if skType == "" {
@@ -4172,6 +4216,9 @@ func (p *Pipeline) getExprType(expr front.Node, irFn *IRFunction) string {
 		if n.Name == "true" || n.Name == "false" {
 			return "bool"
 		}
+		if owner, ok := p.enumValueOwner[n.Name]; ok {
+			return owner
+		}
 		for _, param := range irFn.Params {
 			if param.Name == n.Name {
 				return param.Type
@@ -5423,4 +5470,22 @@ func (p *Pipeline) tryProcessMethodCall(call *front.CallExpr, irFn *IRFunction) 
 		Line: call.GetLine(), Column: call.GetColumn(), File: irFn.File,
 	})
 	return IRValue{Type: retType, Var: result}, true
+}
+
+// irEnumDecl — объявление enum по имени типа (nil, если это не enum).
+func irEnumDecl(ir *IRProgram, name string) *IREnumDecl {
+	if ir == nil || name == "" {
+		return nil
+	}
+	for i := range ir.EnumDecls {
+		if ir.EnumDecls[i].Name == name {
+			return &ir.EnumDecls[i]
+		}
+	}
+	return nil
+}
+
+// enumToStringName — имя C-хелпера, печатающего имя значения enum.
+func enumToStringName(name string) string {
+	return "wsk_enum_" + utils.SanitizeCIdent(name) + "_to_string"
 }

@@ -320,6 +320,7 @@ type IRProgram struct {
 	Globals            []IRGlobal
 	InlineC            string
 	ErrorDecls         []IRErrorDecl
+	EnumDecls          []IREnumDecl
 	Config             *front.Config
 	GlobalIncludeC     string
 	CFunctionOwnership map[string]bool
@@ -339,6 +340,13 @@ type IRErrorField struct {
 	Name         string
 	Type         string
 	DefaultValue string
+}
+
+// IREnumDecl — enum: имя типа и значения в порядке объявления.
+// Ordinal значения = его индекс в Values.
+type IREnumDecl struct {
+	Name   string
+	Values []string
 }
 
 // ============================================================================

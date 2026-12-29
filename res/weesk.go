@@ -1066,6 +1066,7 @@ func buildProject() {
 		AllFunctions:   allFunctions,
 		Objects:        mainProg.Objects,
 		Classes:        mainProg.Classes,
+		Enums:          mainProg.Enums,
 	}
 	var optProg *front.Program
 	if noOptimize {
@@ -1236,6 +1237,7 @@ func buildLib(projectPath string) {
 		AllFunctions:   allFunctions,
 		Objects:        mainProg.Objects,
 		Classes:        mainProg.Classes,
+		Enums:          mainProg.Enums,
 	}
 	semantic := midlevel.NewSemanticAnalyzer(mergedProg)
 	semantic.SetImportManager(im)
@@ -1266,6 +1268,7 @@ func buildLib(projectPath string) {
 		AllFunctions:   mergedProg.AllFunctions,
 		Objects:        mergedProg.Objects,
 		Classes:        mergedProg.Classes,
+		Enums:          mergedProg.Enums,
 	}
 	mid := midlevel.NewMidLevel(optInput)
 	optProg := mid.OptimizeIR()
@@ -1306,6 +1309,7 @@ func buildLib(projectPath string) {
 		AllFunctions:   nil,
 		Objects:        libObjects,
 		Classes:        libClasses,
+		Enums:          optProg.Enums,
 	}
 
 	lib := &front.Library{
