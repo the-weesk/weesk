@@ -45,6 +45,8 @@ static int  wsk_thr_start(wsk_thr* t, void*(*fn)(void*), void* a){
 }
 static void wsk_thr_join(wsk_thr t){ WaitForSingleObject(t, INFINITE); CloseHandle(t); }
 #else
+#include <unistd.h>
+#include <sys/mman.h>
 typedef pthread_mutex_t wsk_mtx;
 typedef pthread_cond_t  wsk_cnd;
 typedef pthread_t       wsk_thr;
