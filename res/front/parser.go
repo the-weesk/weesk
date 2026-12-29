@@ -118,205 +118,13 @@ func (p *Parser) isType(token Token) bool {
 	return false
 }
 
+// Parse — совместимость: один вызов, оба прохода подряд (без импортов извне).
 func (p *Parser) Parse() *Program {
-	p.advance()
-
+	imports := p.ParseImports()
 	if errors.HasFatal() {
 		return &Program{Imports: []*Import{}, Functions: []*Function{}}
 	}
-
-	p.objectNames = make(map[string]bool)
-	p.qualObjectNames = make(map[string]bool)
-	p.importQualifiers = make(map[string]bool)
-	p.enumValueNames = make(map[string]bool)
-	p.selectivePaths = make(map[string]bool)
-	prog := &Program{
-		Position:   p.pos(),
-		Imports:    []*Import{},
-		Functions:  []*Function{},
-		GlobalVars: []*VarDecl{},
-		Objects:    []*ObjectDecl{},
-		Classes:    []*ClassDecl{},
-	}
-
-	for p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "use" {
-		if p.hasErrors || errors.HasFatal() {
-			break
-		}
-		imp := p.parseImport()
-		if imp != nil {
-			prog.Imports = append(prog.Imports, imp)
-		}
-		if errors.HasFatal() {
-			return prog
-		}
-	}
-
-	// const Type name = ...       → глобальная константа
-	// const Type *name = ...      → глобальная константа (приватная)
-	// new Name{...} inherit P     → объявление error-типа
-	for {
-		debug.Debug("Second loop top: peek=%q type=%s hasErrors=%v hasFatal=%v\n", p.peek.Literal, p.peek.Type, p.hasErrors, errors.HasFatal())
-		if p.hasErrors || errors.HasFatal() {
-			break
-		}
-
-		// const Type name = ... (глобальная константа)
-		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "const" {
-			pos := p.pos()
-			p.advance() // const
-
-			if p.isType(p.peek) {
-				node := p.parseConstVarDeclAfterConst(pos, true)
-				if vd, ok := node.(*VarDecl); ok && vd != nil {
-					prog.GlobalVars = append(prog.GlobalVars, vd)
-				}
-			} else {
-				p.hasErrors = true
-				errors.NewFatalError("0502",
-					fmt.Sprintf("Expected type after 'const', got '%s'", p.peek.Literal),
-					p.peek.Line, p.peek.Column, p.FileName)
-				return prog
-			}
-			if errors.HasFatal() {
-				return prog
-			}
-			continue
-		}
-
-		// new Name{...} inherit Parent (error-тип)
-		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "new" {
-			pos := p.pos()
-			p.advance() // new
-			node := p.parseErrorDecl(pos)
-			if ed, ok := node.(*ErrorDecl); ok && ed != nil {
-				prog.ErrorDecls = append(prog.ErrorDecls, ed)
-			}
-			if errors.HasFatal() {
-				return prog
-			}
-			continue
-		}
-		// enum Name { ... }
-		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "enum" {
-			debug.Debug("Parse first loop: found 'enum' keyword\n")
-			pos := p.pos()
-			p.advance() // enum
-			ed := p.parseEnumDecl(pos)
-			if ed != nil {
-				prog.Enums = append(prog.Enums, ed)
-			}
-			if errors.HasFatal() {
-				return prog
-			}
-			continue
-		}
-		// object Name include {...}
-		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "object" {
-			pos := p.pos()
-			p.advance() // object
-			od := p.parseObjectDecl(pos)
-			if od != nil {
-				prog.Objects = append(prog.Objects, od)
-				p.objectNames[od.Name] = true
-			}
-			if errors.HasFatal() {
-				return prog
-			}
-			continue
-		}
-		// class Name {...}
-		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "class" {
-			pos := p.pos()
-			p.advance() // class
-			cd := p.parseClassDecl(pos)
-			if cd != nil {
-				prog.Classes = append(prog.Classes, cd)
-			}
-			if errors.HasFatal() {
-				return prog
-			}
-			continue
-		}
-		break
-	}
-
-	funcCount := 0
-	for p.peek.Type != TOKEN_EOF {
-		if p.hasErrors || errors.HasFatal() {
-			break
-		}
-		if p.peek.Type == TOKEN_INCLUDE_C {
-			inc := p.parseIncludeC()
-			if inc != nil {
-				prog.GlobalIncludeC = append(prog.GlobalIncludeC, inc.Code)
-			}
-			continue
-		}
-		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "enum" {
-			pos := p.pos()
-			p.advance()
-			debug.Debug("Parse: first loop, peek=%s (%s)\n", p.peek.Literal, p.peek.Type) // enum
-			ed := p.parseEnumDecl(pos)
-			if ed != nil {
-				prog.Enums = append(prog.Enums, ed)
-			}
-			continue
-		}
-		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "object" {
-			pos := p.pos()
-			p.advance() // object
-			od := p.parseObjectDecl(pos)
-			if od != nil {
-				prog.Objects = append(prog.Objects, od)
-				p.objectNames[od.Name] = true
-			}
-			continue
-		}
-		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "class" {
-			pos := p.pos()
-			p.advance() // class
-			cd := p.parseClassDecl(pos)
-			if cd != nil {
-				prog.Classes = append(prog.Classes, cd)
-			}
-			continue
-		}
-
-		isAsyncStart := p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "async"
-		if p.isType(p.peek) || isAsyncStart {
-			// Сохраняем состояние лексера и парсера для возможного отката
-			lexPos, lexLine, lexCol, lexComment := p.lexer.Snapshot()
-			savedCurrent := p.current
-			savedPeek := p.peek
-			savedHasErrors := p.hasErrors
-
-			fn := p.parseFunction()
-			if fn != nil && !p.hasErrors {
-				prog.Functions = append(prog.Functions, fn)
-				funcCount++
-			} else {
-				// Откат: это не функция, пробуем как глобальную переменную
-				p.lexer.Restore(lexPos, lexLine, lexCol, lexComment)
-				p.current = savedCurrent
-				p.peek = savedPeek
-				p.hasErrors = savedHasErrors
-				errors.ClearFatal() // Сбрасываем фатальную ошибку от parseFunction
-
-				vd := p.parseGlobalVarDecl()
-				if vd != nil {
-					prog.GlobalVars = append(prog.GlobalVars, vd)
-				} else {
-					// Если и это не сработало, просто пропускаем токен
-					p.advance()
-				}
-			}
-		} else {
-			p.advance()
-		}
-	}
-
-	return prog
+	return p.ParseRest(imports)
 }
 
 func (p *Parser) parseGlobalVarDecl() *VarDecl {
@@ -3624,4 +3432,238 @@ func (p *Parser) AddEnumValue(name string) {
 		p.enumValueNames = make(map[string]bool)
 	}
 	p.enumValueNames[name] = true
+}
+
+// initMaps — ленивая инициализация словарей (вызывается один раз).
+func (p *Parser) initMaps() {
+	if p.objectNames == nil {
+		p.objectNames = make(map[string]bool)
+	}
+	if p.qualObjectNames == nil {
+		p.qualObjectNames = make(map[string]bool)
+	}
+	if p.importQualifiers == nil {
+		p.importQualifiers = make(map[string]bool)
+	}
+	if p.enumValueNames == nil {
+		p.enumValueNames = make(map[string]bool)
+	}
+	if p.selectivePaths == nil {
+		p.selectivePaths = make(map[string]bool)
+	}
+}
+
+// AddObjectName регистрирует имя объекта из импорта.
+func (p *Parser) AddObjectName(name string) {
+	if p.objectNames == nil {
+		p.objectNames = make(map[string]bool)
+	}
+	p.objectNames[name] = true
+}
+
+// AddQualObjectName регистрирует квалифицированное имя объекта (mod.A).
+func (p *Parser) AddQualObjectName(name string) {
+	if p.qualObjectNames == nil {
+		p.qualObjectNames = make(map[string]bool)
+	}
+	p.qualObjectNames[name] = true
+}
+
+// ParseImports — первый проход: читает только use-импорты.
+// Лексер останавливается на первом токене после импортов.
+func (p *Parser) ParseImports() []*Import {
+	p.advance()
+	if errors.HasFatal() {
+		return nil
+	}
+	p.initMaps()
+
+	var imports []*Import
+	for p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "use" {
+		if p.hasErrors || errors.HasFatal() {
+			break
+		}
+		imp := p.parseImport()
+		if imp != nil {
+			imports = append(imports, imp)
+		}
+		if errors.HasFatal() {
+			break
+		}
+	}
+	return imports
+}
+
+// ParseRest — второй проход: парсит объявления и тела функций.
+// Вызывается после того, как импорты загружены и их enum-значения/объекты
+// зарегистрированы в парсере через AddEnumValue/AddObjectName.
+func (p *Parser) ParseRest(imports []*Import) *Program {
+	prog := &Program{
+		Position:   p.pos(),
+		Imports:    imports,
+		Functions:  []*Function{},
+		GlobalVars: []*VarDecl{},
+		Objects:    []*ObjectDecl{},
+		Classes:    []*ClassDecl{},
+	}
+
+	// === Цикл объявлений верхнего уровня ===
+	for {
+		debug.Debug("Second loop top: peek=%q type=%s hasErrors=%v hasFatal=%v\n",
+			p.peek.Literal, p.peek.Type, p.hasErrors, errors.HasFatal())
+		if p.hasErrors || errors.HasFatal() {
+			break
+		}
+
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "const" {
+			pos := p.pos()
+			p.advance()
+			if p.isType(p.peek) {
+				node := p.parseConstVarDeclAfterConst(pos, true)
+				if vd, ok := node.(*VarDecl); ok && vd != nil {
+					prog.GlobalVars = append(prog.GlobalVars, vd)
+				}
+			} else {
+				p.hasErrors = true
+				errors.NewFatalError("0502",
+					fmt.Sprintf("Expected type after 'const', got '%s'", p.peek.Literal),
+					p.peek.Line, p.peek.Column, p.FileName)
+				return prog
+			}
+			if errors.HasFatal() {
+				return prog
+			}
+			continue
+		}
+
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "new" {
+			pos := p.pos()
+			p.advance()
+			node := p.parseErrorDecl(pos)
+			if ed, ok := node.(*ErrorDecl); ok && ed != nil {
+				prog.ErrorDecls = append(prog.ErrorDecls, ed)
+			}
+			if errors.HasFatal() {
+				return prog
+			}
+			continue
+		}
+
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "enum" {
+			pos := p.pos()
+			p.advance()
+			ed := p.parseEnumDecl(pos)
+			if ed != nil {
+				prog.Enums = append(prog.Enums, ed)
+			}
+			if errors.HasFatal() {
+				return prog
+			}
+			continue
+		}
+
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "object" {
+			pos := p.pos()
+			p.advance()
+			od := p.parseObjectDecl(pos)
+			if od != nil {
+				prog.Objects = append(prog.Objects, od)
+				p.objectNames[od.Name] = true
+			}
+			if errors.HasFatal() {
+				return prog
+			}
+			continue
+		}
+
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "class" {
+			pos := p.pos()
+			p.advance()
+			cd := p.parseClassDecl(pos)
+			if cd != nil {
+				prog.Classes = append(prog.Classes, cd)
+			}
+			if errors.HasFatal() {
+				return prog
+			}
+			continue
+		}
+
+		break
+	}
+
+	// === Цикл функций и оставшихся объявлений ===
+	funcCount := 0
+	for p.peek.Type != TOKEN_EOF {
+		if p.hasErrors || errors.HasFatal() {
+			break
+		}
+
+		if p.peek.Type == TOKEN_INCLUDE_C {
+			inc := p.parseIncludeC()
+			if inc != nil {
+				prog.GlobalIncludeC = append(prog.GlobalIncludeC, inc.Code)
+			}
+			continue
+		}
+
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "enum" {
+			pos := p.pos()
+			p.advance()
+			ed := p.parseEnumDecl(pos)
+			if ed != nil {
+				prog.Enums = append(prog.Enums, ed)
+			}
+			continue
+		}
+
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "object" {
+			pos := p.pos()
+			p.advance()
+			od := p.parseObjectDecl(pos)
+			if od != nil {
+				prog.Objects = append(prog.Objects, od)
+				p.objectNames[od.Name] = true
+			}
+			continue
+		}
+
+		if p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "class" {
+			pos := p.pos()
+			p.advance()
+			cd := p.parseClassDecl(pos)
+			if cd != nil {
+				prog.Classes = append(prog.Classes, cd)
+			}
+			continue
+		}
+
+		isAsyncStart := p.peek.Type == TOKEN_KEYWORD && p.peek.Literal == "async"
+		if p.isType(p.peek) || isAsyncStart {
+			lexPos, lexLine, lexCol, lexComment := p.lexer.Snapshot()
+			savedCurrent := p.current
+			savedPeek := p.peek
+			savedHasErrors := p.hasErrors
+			fn := p.parseFunction()
+			if fn != nil && !p.hasErrors {
+				prog.Functions = append(prog.Functions, fn)
+				funcCount++
+			} else {
+				p.lexer.Restore(lexPos, lexLine, lexCol, lexComment)
+				p.current = savedCurrent
+				p.peek = savedPeek
+				p.hasErrors = savedHasErrors
+				errors.ClearFatal()
+				vd := p.parseGlobalVarDecl()
+				if vd != nil {
+					prog.GlobalVars = append(prog.GlobalVars, vd)
+				} else {
+					p.advance()
+				}
+			}
+		} else {
+			p.advance()
+		}
+	}
+	return prog
 }

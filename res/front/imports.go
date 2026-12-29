@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"weesk/res/debug"
+	"weesk/res/errors"
 	"weesk/res/stdlib"
 	"weesk/res/utils"
 )
@@ -102,6 +103,52 @@ func appendUniqueEnums(dst []*EnumDecl, src *EnumDecl) []*EnumDecl {
 	return append(dst, src)
 }
 
+// enrichParserWithImport — регистрирует экспортируемые enum-значения и объекты
+// из subProg в парсере потребителя, учитывая видимость импорта.
+func (im *ImportManager) enrichParserWithImport(
+	parser *Parser, imp *Import, subProg *Program, alias string, isGlobal bool,
+) {
+	if len(imp.Items) > 0 {
+		// Селективный импорт { Name1, Name2 }
+		for _, item := range imp.Items {
+			for _, enum := range subProg.Enums {
+				if enum.Name == item.Name && enum.IsExport {
+					for _, v := range enum.Values {
+						if v != nil {
+							parser.AddEnumValue(v.Name)
+						}
+					}
+				}
+			}
+			for _, obj := range subProg.Objects {
+				if obj.Name == item.Name && obj.IsExport {
+					parser.AddObjectName(obj.Name)
+				}
+			}
+		}
+	} else {
+		// Обычный или # глобальный импорт
+		for _, enum := range subProg.Enums {
+			if enum.IsExport {
+				for _, v := range enum.Values {
+					if v != nil {
+						parser.AddEnumValue(v.Name)
+					}
+				}
+			}
+		}
+		for _, obj := range subProg.Objects {
+			if obj.IsExport {
+				if isGlobal {
+					parser.AddObjectName(obj.Name)
+				} else {
+					parser.AddQualObjectName(alias + "." + obj.Name)
+				}
+			}
+		}
+	}
+}
+
 func (im *ImportManager) LoadMain(path string) (*Program, error) {
 	im.loaded = make(map[string]*LoadedModule)
 	im.importedFuncs = []*Function{}
@@ -117,37 +164,61 @@ func (im *ImportManager) LoadMain(path string) (*Program, error) {
 	}
 
 	parser := NewParserWithFile(string(content), path)
-	mainProg := parser.Parse()
-	if mainProg == nil {
-		return nil, fmt.Errorf("failed to parse main file: %s", path)
+
+	// ═══════════════════════════════════════════════════════════
+	// Проход 1: только импорты
+	// ═══════════════════════════════════════════════════════════
+	imports := parser.ParseImports()
+	if errors.HasFatal() {
+		return nil, fmt.Errorf("failed to parse imports in main file")
 	}
 
 	im.mainImportPaths = make(map[string]bool)
-	for _, imp := range mainProg.Imports {
+	for _, imp := range imports {
 		im.mainImportPaths[imp.Path] = true
 	}
 
-	// Загружаем все импорты
+	// Загружаем импорты и обогащаем парсер enum-значениями/объектами
 	visited := make(map[string]bool)
-	for _, imp := range mainProg.Imports {
+	for _, imp := range imports {
 		subProg, err := im.loadModuleInternal(imp.Path, visited)
 		if err != nil {
 			return nil, err
 		}
+
+		alias := imp.Alias
+		isGlobal := imp.All
+		if alias == "" {
+			alias = utils.ModuleName(imp.Path)
+		}
+
+		im.enrichParserWithImport(parser, imp, subProg, alias, isGlobal)
+	}
+
+	// ═══════════════════════════════════════════════════════════
+	// Проход 2: парсим объявления и тела функций
+	// ═══════════════════════════════════════════════════════════
+	mainProg := parser.ParseRest(imports)
+	if mainProg == nil {
+		return nil, fmt.Errorf("failed to parse main file: %s", path)
+	}
+
+	// === Склейка результатов импортов (без изменений) ===
+	for _, imp := range imports {
+		subProg := im.loaded[imp.Path].Program
+
 		mainProg.GlobalIncludeC = appendUniqueStrings(mainProg.GlobalIncludeC, subProg.GlobalIncludeC)
 		mainProg.ErrorDecls = appendUniqueErrors(mainProg.ErrorDecls, subProg.ErrorDecls)
 
 		alias := imp.Alias
-		isGlobal := imp.All // # означает импорт без префикса
+		isGlobal := imp.All
+		if alias == "" {
+			alias = utils.ModuleName(imp.Path)
+		}
 
-		// Обработка селективного импорта
 		if len(imp.Items) > 0 {
-			// Селективный импорт имеет наивысший приоритет
 			for _, item := range imp.Items {
-				// Ищем в модуле: функция, глобал, объект, enum
 				found := false
-
-				// Функция
 				for _, fn := range subProg.Functions {
 					if fn.Name == item.Name && fn.IsExport {
 						im.importedFuncs = append(im.importedFuncs, fn)
@@ -159,8 +230,6 @@ func (im *ImportManager) LoadMain(path string) (*Program, error) {
 				if found {
 					continue
 				}
-
-				// Глобал
 				for _, gv := range subProg.GlobalVars {
 					if gv.Name == item.Name && gv.IsExport {
 						mainProg.GlobalVars = appendUniqueGlobalVars(mainProg.GlobalVars, gv)
@@ -172,8 +241,6 @@ func (im *ImportManager) LoadMain(path string) (*Program, error) {
 				if found {
 					continue
 				}
-
-				// Объект
 				for _, obj := range subProg.Objects {
 					if obj.Name == item.Name && obj.IsExport {
 						im.importedObjects = append(im.importedObjects, obj)
@@ -185,17 +252,10 @@ func (im *ImportManager) LoadMain(path string) (*Program, error) {
 				if found {
 					continue
 				}
-
-				// Enum
 				for _, enum := range subProg.Enums {
 					if enum.Name == item.Name && enum.IsExport {
 						im.importedEnums = append(im.importedEnums, enum)
 						im.selectiveNames[item.Name] = imp.Path
-						for _, v := range enum.Values {
-							if v != nil {
-								parser.AddEnumValue(v.Name)
-							}
-						}
 						found = true
 						break
 					}
@@ -207,36 +267,25 @@ func (im *ImportManager) LoadMain(path string) (*Program, error) {
 			continue
 		}
 
-		// Обычный импорт (с алиасом или глобальный #)
-		if alias == "" {
-			alias = utils.ModuleName(imp.Path)
-		}
-
-		// Глобалы
+		// Обычный / глобальный импорт
 		for _, gv := range subProg.GlobalVars {
 			if gv.IsExport {
 				prefixed := *gv
 				if isGlobal {
-					// ПРИ ИМПОРТЕ С # префикс модуля НЕ добавляется
 					prefixed.Name = gv.Name
 					im.globalAliases[gv.Name] = gv.Name
 				} else {
-					// Обычный импорт: добавляем префикс модуля
 					prefixed.Name = utils.GlobalVarName(utils.ModuleName(imp.Path), gv.Name)
 					im.globalAliases[utils.GlobalVarAlias(alias, gv.Name)] = prefixed.Name
 				}
 				mainProg.GlobalVars = appendUniqueGlobalVars(mainProg.GlobalVars, &prefixed)
 			}
 		}
-
-		// Функции
 		for _, fn := range subProg.Functions {
 			if fn.IsExport {
 				im.importedFuncs = append(im.importedFuncs, fn)
 			}
 		}
-
-		// Объекты
 		for _, obj := range subProg.Objects {
 			if obj.IsExport {
 				im.importedObjects = append(im.importedObjects, obj)
@@ -247,16 +296,9 @@ func (im *ImportManager) LoadMain(path string) (*Program, error) {
 				}
 			}
 		}
-
-		// Enum
 		for _, enum := range subProg.Enums {
 			if enum.IsExport {
 				im.importedEnums = append(im.importedEnums, enum)
-				for _, v := range enum.Values {
-					if v != nil {
-						parser.AddEnumValue(v.Name)
-					}
-				}
 				if isGlobal {
 					im.enumAliases[enum.Name] = enum.Name
 				} else {
@@ -273,7 +315,6 @@ func (im *ImportManager) LoadMain(path string) (*Program, error) {
 	debug.Debug("LoadMain: Functions=%d ImportedFuncs=%d GlobalVars=%d Objects=%d Enums=%d AllFunctions=%d\n",
 		len(mainProg.Functions), len(im.importedFuncs), len(mainProg.GlobalVars),
 		len(mainProg.Objects), len(mainProg.Enums), len(mainProg.AllFunctions))
-
 	return mainProg, nil
 }
 
@@ -389,22 +430,19 @@ func (im *ImportManager) FindEnum(name string) *EnumDecl {
 	return nil
 }
 
-// loadModuleInternal — внутренняя загрузка без мьютекса.
 func (im *ImportManager) loadModuleInternal(path string, visited map[string]bool) (*Program, error) {
 	if visited[path] {
 		return nil, fmt.Errorf("circular import detected: %s", path)
 	}
-
 	if loaded, ok := im.loaded[path]; ok {
 		return loaded.Program, nil
 	}
 
-	// === Библиотека ===
+	// Библиотека — отдельный путь, без парсинга
 	if strings.HasPrefix(path, "lib:") {
 		return im.loadLibraryInternal(path, visited)
 	}
 
-	// Резолвим путь
 	fullPath, found, builtin := im.resolver.Resolve(path)
 	if !found {
 		return nil, fmt.Errorf("module not found: %s", path)
@@ -431,7 +469,37 @@ func (im *ImportManager) loadModuleInternal(path string, visited map[string]bool
 	} else {
 		parser = NewParserWithFile(content, fullPath)
 	}
-	prog := parser.Parse()
+
+	// ═══════════════════════════════════════════════════════════
+	// Проход 1: только импорты
+	// ═══════════════════════════════════════════════════════════
+	imports := parser.ParseImports()
+	if errors.HasFatal() {
+		return nil, fmt.Errorf("failed to parse imports in %s", path)
+	}
+
+	visited[path] = true
+
+	// Загружаем зависимости и обогащаем парсер
+	for _, imp := range imports {
+		subProg, err := im.loadModuleInternal(imp.Path, visited)
+		if err != nil {
+			return nil, err
+		}
+
+		alias := imp.Alias
+		isGlobal := imp.All
+		if alias == "" {
+			alias = utils.ModuleName(imp.Path)
+		}
+
+		im.enrichParserWithImport(parser, imp, subProg, alias, isGlobal)
+	}
+
+	// ═══════════════════════════════════════════════════════════
+	// Проход 2: парсим объявления и тела
+	// ═══════════════════════════════════════════════════════════
+	prog := parser.ParseRest(imports)
 	if prog == nil {
 		return nil, fmt.Errorf("failed to parse module: %s", path)
 	}
@@ -441,12 +509,9 @@ func (im *ImportManager) loadModuleInternal(path string, visited map[string]bool
 		fn.Module = ownModule
 	}
 
-	visited[path] = true
-	for _, imp := range prog.Imports {
-		subProg, err := im.loadModuleInternal(imp.Path, visited)
-		if err != nil {
-			return nil, err
-		}
+	// Склейка результатов зависимостей
+	for _, imp := range imports {
+		subProg := im.loaded[imp.Path].Program
 		prog.GlobalIncludeC = appendUniqueStrings(prog.GlobalIncludeC, subProg.GlobalIncludeC)
 		prog.ErrorDecls = appendUniqueErrors(prog.ErrorDecls, subProg.ErrorDecls)
 		for _, gv := range subProg.GlobalVars {
@@ -458,6 +523,7 @@ func (im *ImportManager) loadModuleInternal(path string, visited map[string]bool
 		prog.Objects = append(prog.Objects, subProg.Objects...)
 		prog.Enums = append(prog.Enums, subProg.Enums...)
 	}
+
 	delete(visited, path)
 
 	moduleName := GetModuleName(path)
