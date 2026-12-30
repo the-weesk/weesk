@@ -618,6 +618,11 @@ var ErrorCodes = map[string]ErrorCode{
 	"0741": {Code: "0741", Message: "Ambiguous enum value", Description: "Several visible enums declare this value. A bare name is only allowed when exactly one enum has it.", Tip: "Qualify the value: 'Node.KK', 'mod.KK' or 'mod.Node.KK'."},
 	"0742": {Code: "0742", Message: "Enum has no value", Description: "The enum type does not declare this value.", Tip: "Check the value name and the enum declaration."},
 
+	"0750": {Code: "0750", Message: "Expected '{' after '$:'", Description: "Raw literal must start with '$:{'.", Tip: "Use: Raw x = $:{ sendln(\"hello\") }"},
+	"0751": {Code: "0751", Message: "Undefined Raw variable in insert", Description: "The variable used in insert is not declared as Raw in this scope.", Tip: "Declare it first: 'Raw x = $:{ ... }' then use 'insert x'."},
+	"0752": {Code: "0752", Message: "insert requires a Raw expression", Description: "insert expects a Raw literal ($:{...}) or a Raw variable.", Tip: "Use: insert $:{ ... } or insert rawVar."},
+	"0753": {Code: "0753", Message: "Unexpanded insert (compiler bug)", Description: "An insert statement reached semantic analysis without being expanded.", Tip: "This is a compiler bug. Report it."},
+
 	// ============================================================================
 	// 1500-1599: Semantic errors
 	// ============================================================================

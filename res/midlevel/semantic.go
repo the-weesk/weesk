@@ -313,6 +313,8 @@ func (sa *SemanticAnalyzer) getGlobalInitType(node front.Node) string {
 		return "arr[any]"
 	case *front.DictLiteral:
 		return "dict"
+	case *front.RawLiteral:
+		return "Raw"
 	}
 	return ""
 }
@@ -323,6 +325,9 @@ func (sa *SemanticAnalyzer) globalInitCompatible(declType string, expr front.Nod
 		return false
 	}
 	if declType == exprType {
+		return true
+	}
+	if declType == "Raw" && exprType == "Raw" {
 		return true
 	}
 	if declType == "any" {
@@ -706,6 +711,13 @@ func (sa *SemanticAnalyzer) analyzeNode(node front.Node) front.Node {
 		return sa.analyzeWhile(n)
 	case *front.ForInStmt:
 		return sa.analyzeForIn(n)
+	case *front.RawLiteral:
+		return n
+	case *front.InsertStmt:
+		// insert должен быть раскрыт до семантики. Если дошёл сюда — баг expansion.
+		sa.addError("0753", "insert was not expanded — compiler bug",
+			n.GetLine(), n.GetColumn(), sa.CurrentFile)
+		return n
 	case *front.FieldAccess:
 		return sa.analyzeFieldAccess(n)
 	case *front.ErrorInstance:
@@ -2328,7 +2340,7 @@ func (sa *SemanticAnalyzer) isValidType(typ string) bool {
 		"int": true, "uwee": true, "wee": true, "long": true,
 		"string": true, "float": true, "double": true,
 		"bool": true, "char": true, "arr": true, "dict": true,
-		"void": true, "any": true, "Object": true,
+		"void": true, "any": true, "Object": true, "Raw": true,
 	}
 	return validTypes[typ]
 }
@@ -2383,6 +2395,8 @@ func (sa *SemanticAnalyzer) getNodeType(node front.Node) string {
 		return "int"
 	case *front.String:
 		return "string"
+	case *front.RawLiteral:
+		return "Raw"
 	case *front.AwaitExpr:
 		if sa.CurrentFunction == nil {
 			return ""

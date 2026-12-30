@@ -53,6 +53,8 @@ const (
 	NODE_ENUM_DECL       NodeType = "EnumDecl"
 	NODE_ENUM_VALUE      NodeType = "EnumValue"
 	NODE_IMPORT_ITEM     NodeType = "ImportItem"
+	NODE_RAW             NodeType = "Raw"
+	NODE_INSERT          NodeType = "Insert"
 )
 
 type Node interface {
@@ -801,3 +803,20 @@ type ImportItem struct {
 }
 
 func (i *ImportItem) GetType() NodeType { return NODE_IMPORT_ITEM }
+
+// RawLiteral — $:{ ... } — блок кода Weesk, сохраняемый как AST.
+// Единственное осмысленное использование — через insert.
+type RawLiteral struct {
+	Position
+	Body *Block
+}
+
+func (r *RawLiteral) GetType() NodeType { return NODE_RAW }
+
+// InsertStmt — insert expr; заменяется на содержимое RawLiteral до семантики.
+type InsertStmt struct {
+	Position
+	Expr Node // *RawLiteral или *Ident (ссылающийся на Raw-переменную)
+}
+
+func (i *InsertStmt) GetType() NodeType { return NODE_INSERT }

@@ -1022,6 +1022,14 @@ func buildProject() {
 		fmt.Println()
 	}
 
+	// Раскрываем insert до семантического анализа
+	mainProg = front.ExpandInserts(mainProg)
+	if errors.HasFatal() {
+		printErrorReport(startTime, mainFile, sourceLines)
+		os.Exit(1)
+		return
+	}
+
 	semantic := midlevel.NewSemanticAnalyzer(mainProg)
 	semantic.SetImportManager(im)
 
@@ -1238,6 +1246,12 @@ func buildLib(projectPath string) {
 		Objects:        mainProg.Objects,
 		Classes:        mainProg.Classes,
 		Enums:          mainProg.Enums,
+	}
+	mergedProg = front.ExpandInserts(mergedProg)
+	if errors.HasFatal() {
+		printErrorReport(startTime, mainFile, sourceLines)
+		os.Exit(1)
+		return
 	}
 	semantic := midlevel.NewSemanticAnalyzer(mergedProg)
 	semantic.SetImportManager(im)

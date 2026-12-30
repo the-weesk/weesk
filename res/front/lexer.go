@@ -502,6 +502,8 @@ func (l *Lexer) readIdent() Token {
 		"err":      TOKEN_KEYWORD,
 		"self":     TOKEN_KEYWORD,
 		"this":     TOKEN_KEYWORD,
+		"insert":   TOKEN_KEYWORD,
+		"Raw":      TOKEN_KEYWORD,
 		"Object":   TOKEN_KEYWORD,
 	}
 	keywords["enum"] = TOKEN_KEYWORD

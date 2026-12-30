@@ -8,7 +8,7 @@ import (
 	"weesk/res/utils"
 )
 
-const isDev bool = false
+const isDev bool = true
 
 type CodeGenerator struct {
 	IR            *IRProgram

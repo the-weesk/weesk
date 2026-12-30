@@ -112,7 +112,7 @@ func (p *Parser) isType(token Token) bool {
 		return !p.enumValueNames[token.Literal]
 	}
 	switch token.Literal {
-	case "void", "int", "uwee", "wee", "long", "string", "float", "double", "bool", "char", "arr", "dict", "any", "T", "Object":
+	case "void", "int", "uwee", "wee", "long", "string", "float", "double", "bool", "char", "arr", "dict", "any", "T", "Object", "Raw":
 		return true
 	}
 	return false
@@ -602,6 +602,8 @@ func (p *Parser) parseStatement() Node {
 			return p.parseReturn()
 		case "case":
 			return p.parseCase()
+		case "insert":
+			return p.parseInsert()
 		case "try":
 			return p.parseTry()
 		case "throw":
@@ -698,6 +700,19 @@ func (p *Parser) parseStatement() Node {
 			p.peek.Line, p.peek.Column, p.FileName)
 		return nil
 	}
+}
+
+func (p *Parser) parseInsert() Node {
+	pos := p.pos()
+	p.advance() // insert
+	expr := p.parseExpression()
+	if expr == nil {
+		return nil
+	}
+	if p.peek.Type == TOKEN_SEMICOLON {
+		p.advance()
+	}
+	return &InsertStmt{Position: pos, Expr: expr}
 }
 
 func (p *Parser) parseDefer() Node {
@@ -1930,6 +1945,11 @@ func (p *Parser) parseUnary() Node {
 
 	if p.peek.Type == TOKEN_DOLLAR {
 		p.advance()
+		// $:{ ... } — RawLiteral
+		if p.peek.Type == TOKEN_COLON {
+			p.advance()
+			return p.parseRawLiteral(pos)
+		}
 		expr := p.parseUnary()
 		if expr == nil {
 			return nil
@@ -1969,6 +1989,21 @@ func (p *Parser) parseUnary() Node {
 	}
 
 	return expr
+}
+
+func (p *Parser) parseRawLiteral(pos Position) Node {
+	if p.peek.Type != TOKEN_LBRACE {
+		p.hasErrors = true
+		errors.NewFatalError("0750",
+			fmt.Sprintf("Expected '{' after '$:', got '%s'", p.peek.Literal),
+			p.peek.Line, p.peek.Column, p.FileName)
+		return nil
+	}
+	body := p.parseBlock()
+	if body == nil {
+		return nil
+	}
+	return &RawLiteral{Position: pos, Body: body}
 }
 
 func (p *Parser) parseFormatSuffix(expr Node) Node {

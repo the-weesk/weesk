@@ -158,6 +158,10 @@ func (p *Pipeline) processGlobalVar(g *front.VarDecl) {
 	if g == nil {
 		return
 	}
+	// Raw-переменные нужны только на этапе expansion, в C-код не идут.
+	if g.Type == "Raw" {
+		return
+	}
 
 	if g.Expr == nil {
 		errors.NewError("1573",
