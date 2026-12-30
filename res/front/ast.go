@@ -133,6 +133,9 @@ type Function struct {
 	Deprecated    bool
 	DeprecatedTip string
 	ClassName     string
+
+	ReturnsRef bool
+	RefOrigin  string
 }
 
 type AwaitExpr struct {
@@ -306,6 +309,7 @@ type VarDecl struct {
 	IsArray       bool
 	IsConst       bool
 	IsExport      bool
+	IsRef         bool
 }
 
 func (v *VarDecl) GetType() NodeType     { return NODE_VAR_DECL }

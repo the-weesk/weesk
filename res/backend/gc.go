@@ -898,7 +898,14 @@ func (gc *GCAnalyzer) insertFrees(fn *IRFunction, cfg *CFG, lifetimes map[string
 	//    ниже — освобождать нельзя (use-after-free), пропускаем.
 	for i, ins := range fn.Instructions {
 		v := ins.Result
-		if v == "" || i == 0 || !owners[v] {
+		if v == "" || i == 0 {
+			continue
+		}
+		// Запись сквозь ссылку освобождает старое значение ЦЕЛИ.
+		if root := gc.borrowRoot(borrows, v); root != v {
+			v = root
+		}
+		if !owners[v] {
 			continue
 		}
 		if !gc.isHeapType(gc.findVarSkType(fn, v)) {

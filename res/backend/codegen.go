@@ -11,14 +11,15 @@ import (
 const isDev bool = true
 
 type CodeGenerator struct {
-	IR            *IRProgram
-	CSource       strings.Builder
-	Includes      []string
-	InitRuntime   strings.Builder
-	initCounter   int
-	mainArgsArray string
-	curSlots      map[string]string
-	curSlotList   []string
+	IR              *IRProgram
+	CSource         strings.Builder
+	Includes        []string
+	InitRuntime     strings.Builder
+	initCounter     int
+	mainArgsArray   string
+	curSlots        map[string]string
+	curSlotList     []string
+	InitRuntimeRefs strings.Builder // инициализация глобальных ссылок (после объектов)
 }
 
 func NewCodeGenerator(ir *IRProgram) *CodeGenerator {
@@ -93,16 +94,17 @@ func (cg *CodeGenerator) Generate() string {
 	cg.writePrototypes()
 	cg.writeObjectInits()
 	cg.writeGlobals()
-	if cg.InitRuntime.Len() > 0 {
+	if cg.hasRuntimeInit() {
 		cg.writeLine("void __wsk__init_globals(void);")
 	}
 	cg.generateAsyncWrappers()
 	for _, fn := range cg.IR.Functions {
 		cg.generateFunction(&fn)
 	}
-	if cg.InitRuntime.Len() > 0 {
+	if cg.hasRuntimeInit() {
 		cg.writeLine("void __wsk__init_globals(void) {")
 		cg.writeLine(cg.InitRuntime.String())
+		cg.writeLine(cg.InitRuntimeRefs.String())
 		cg.writeLine("}")
 		cg.writeLine("")
 	}
@@ -1289,7 +1291,7 @@ func (cg *CodeGenerator) writePrototypes() {
 		if fn.Name == "main" {
 			continue
 		}
-		returnType := cg.typeToC(fn.ReturnType)
+		returnType := cg.funcReturnType(&fn)
 		params := []string{}
 		for _, p := range fn.Params {
 			if p.IsRef {
@@ -1356,6 +1358,19 @@ func (cg *CodeGenerator) writeGlobals() {
 	}
 	cg.writeLine("// Global variables")
 	for _, g := range cg.IR.Globals {
+		if g.IsRef {
+			cg.writeLine(fmt.Sprintf("%s* %s;", cg.typeToC(g.Type), g.Name))
+			switch {
+			case g.RefField != "":
+				cg.InitRuntimeRefs.WriteString(fmt.Sprintf("    %s = &((%s*)%s.value)->%s;\n",
+					g.Name, cg.objectStructName(g.RefObject), g.RefTarget, g.RefField))
+			case cg.globalIsRef(g.RefTarget):
+				cg.InitRuntimeRefs.WriteString(fmt.Sprintf("    %s = %s;\n", g.Name, g.RefTarget))
+			default:
+				cg.InitRuntimeRefs.WriteString(fmt.Sprintf("    %s = &%s;\n", g.Name, g.RefTarget))
+			}
+			continue
+		}
 		if g.NeedsRuntimeInit {
 			cg.writeLine(fmt.Sprintf("%s %s;", cg.typeToC(g.Type), g.Name))
 			cg.renderGlobalRuntimeInit(g.Name, g.Type, g.Value)
@@ -1682,7 +1697,7 @@ func (cg *CodeGenerator) generateFunction(fn *IRFunction) {
 	if isMain {
 		returnType = "int"
 	} else {
-		returnType = cg.typeToC(fn.ReturnType)
+		returnType = cg.funcReturnType(fn)
 	}
 
 	params := []string{}
@@ -1733,7 +1748,7 @@ func (cg *CodeGenerator) generateFunction(fn *IRFunction) {
 		cg.writeLine("        SetConsoleCP(CP_UTF8);")
 		cg.writeLine("    #endif")
 		cg.writeLine("")
-		if cg.InitRuntime.Len() > 0 {
+		if cg.hasRuntimeInit() {
 			cg.writeLine("    __wsk__init_globals();")
 		}
 		if len(fn.Params) == 1 && utils.IsArrayType(fn.Params[0].Type) {
@@ -1752,11 +1767,13 @@ func (cg *CodeGenerator) generateFunction(fn *IRFunction) {
 	if len(fn.Locals) > 0 {
 		for _, local := range fn.Locals {
 			cType := cg.typeToC(local.Type)
-			// Служебные локалы (try-фрейм, указатель ошибки, catch-переменные)
-			// значения Weesk не хранят — им инициализатор не нужен.
 			if local.Type == "try_frame" || local.Type == "error_ptr" ||
 				strings.HasSuffix(local.Type, "*") {
 				cg.writeLine(fmt.Sprintf("    %s %s;", cType, local.Name))
+				continue
+			}
+			if local.IsRef || fn.RefVars[local.Name] {
+				cg.writeLine(fmt.Sprintf("    %s* %s = NULL;", cType, local.Name))
 				continue
 			}
 			cg.writeLine(fmt.Sprintf("    %s %s = %s;", cType, local.Name, cg.nullMacroFor(local.Type)))
@@ -1789,7 +1806,7 @@ func (cg *CodeGenerator) generateFunction(fn *IRFunction) {
 		cg.writeLine("")
 	}
 	if hasEpilogue && fn.ReturnType != "void" && !isMain {
-		cg.writeLine(fmt.Sprintf("    %s __wsk__ret_val;", cg.typeToC(fn.ReturnType)))
+		cg.writeLine(fmt.Sprintf("    %s __wsk__ret_val;", cg.funcReturnType(fn)))
 		cg.writeLine("")
 	}
 
@@ -1847,6 +1864,8 @@ func (cg *CodeGenerator) generateFunction(fn *IRFunction) {
 			cg.writeLine("    return;")
 		} else if isMain {
 			cg.writeLine("    return 0;")
+		} else if fn.ReturnsRef {
+			cg.writeLine("    return NULL;")
 		} else {
 			cg.writeLine(fmt.Sprintf("    return %s;", cg.nullMacroFor(fn.ReturnType)))
 		}
@@ -1942,15 +1961,7 @@ func (cg *CodeGenerator) emit(ins *IRInstruction, fn *IRFunction) {
 	case OpConstNull:
 		cg.writeLine(fmt.Sprintf("%s%s = %s;", indent, ins.Result, cg.nullMacroFor(ins.ReturnType)))
 	case OpAssign:
-		// Если result — это &-параметр, присваиваем через указатель.
-		isRef := false
-		for _, p := range fn.Params {
-			if p.IsRef && p.Name == ins.Result {
-				isRef = true
-				break
-			}
-		}
-		if isRef {
+		if cg.isRefVar(ins.Result, fn) {
 			cg.writeLine(fmt.Sprintf("%s*%s = %s;", indent, ins.Result, ins.Arg1))
 		} else {
 			cg.writeLine(fmt.Sprintf("%s%s = %s;", indent, ins.Result, ins.Arg1))
@@ -1963,8 +1974,74 @@ func (cg *CodeGenerator) emit(ins *IRInstruction, fn *IRFunction) {
 				}
 			}
 		}
+
+	case OpRef:
+		if ins.Arg1 == "" {
+			break
+		}
+		expr := ""
+		if ins.Arg2 != "" {
+			objAccess := ins.Arg1 + ".value"
+			if cg.isRefVar(ins.Arg1, fn) {
+				objAccess = ins.Arg1 + "->value"
+			}
+			expr = fmt.Sprintf("&((%s*)%s)->%s", cg.objectStructName(ins.Metadata), objAccess, ins.Arg2)
+		} else if cg.isRefVar(ins.Arg1, fn) {
+			expr = ins.Arg1
+		} else {
+			expr = "&" + ins.Arg1
+		}
+		cg.writeLine(fmt.Sprintf("%s%s = %s;", indent, ins.Result, expr))
 	case OpCopy:
-		cg.writeLine(fmt.Sprintf("%s%s = %s;", indent, ins.Result, cg.copyExpr(ins.ReturnType, ins.Arg1)))
+		cg.writeLine(fmt.Sprintf("%s%s = %s;", indent, ins.Result,
+			cg.copyExpr(ins.ReturnType, cg.valAccess(ins.Arg1, fn))))
+
+	case OpArrayPush:
+		fnName, argExpr := cg.arrayPushCall(cg.valAccess(ins.Arg1, fn), ins.Metadata, ins.Arg2)
+		cg.writeLine(fmt.Sprintf("%s%s(%s);", indent, fnName, argExpr))
+		if ins.Metadata == "string" {
+			cg.writeLine(fmt.Sprintf("%sfree(%s.value);", indent, ins.Arg2))
+		}
+
+	case OpArrayGet:
+		cType := cg.typeToC(ins.ReturnType)
+		arr := cg.valAccess(ins.Arg1, fn)
+		if ins.Metadata == "string_utf8" {
+			cg.writeLine(fmt.Sprintf("%s%s = wsk_string_char_at(%s, %s);", indent, ins.Result, arr, ins.Arg2))
+			break
+		}
+		if ins.ReturnType == "any" {
+			cg.writeLine(fmt.Sprintf("%s%s = *(wsk_any*)wsk_array_get(%s.value, %s.value);", indent, ins.Result, arr, ins.Arg2))
+		} else {
+			cg.writeLine(fmt.Sprintf("%s%s = *(%s*)wsk_array_get(%s.value, %s.value);", indent, ins.Result, cType, arr, ins.Arg2))
+		}
+
+	case OpArraySet:
+		cType := cg.typeToC(ins.Metadata)
+		if cType == "" {
+			cType = "wsk_any"
+		}
+		cg.writeLine(fmt.Sprintf("%s*((%s*)wsk_array_get(%s.value, %s.value)) = %s;",
+			indent, cType, cg.valAccess(ins.Arg1, fn), ins.Arg2, ins.Arg3))
+
+	case OpArrayLen:
+		arr := cg.valAccess(ins.Arg1, fn)
+		if ins.Metadata == "string_utf8" {
+			cg.writeLine(fmt.Sprintf("%s%s = wsk_string_utf8_len(%s);", indent, ins.Result, arr))
+		} else if ins.Metadata == "dict" {
+			cg.writeLine(fmt.Sprintf("%s%s = wsk_int_new(wsk_dict_len(%s.value));", indent, ins.Result, arr))
+		} else {
+			cg.writeLine(fmt.Sprintf("%s%s = wsk_int_new(wsk_array_len(%s.value));", indent, ins.Result, arr))
+		}
+
+	case OpDictSet:
+		cg.writeLine(fmt.Sprintf("%swsk_dict_set(%s.value, %s, %s);",
+			indent, cg.valAccess(ins.Arg1, fn), ins.Arg2, ins.Arg3))
+		cg.writeLine(fmt.Sprintf("%sfree(%s.value);", indent, ins.Arg2))
+
+	case OpDictGet:
+		cg.writeLine(fmt.Sprintf("%s%s = wsk_dict_get(%s.value, %s);",
+			indent, ins.Result, cg.valAccess(ins.Arg1, fn), ins.Arg2))
 	case OpAdd, OpSub, OpMul, OpDiv, OpMod, OpPow:
 		cType := cg.typeToC(ins.ReturnType)
 		fnName := "wsk_" + strings.TrimPrefix(cType, "wsk_") + "_" + cg.arithSuffix(ins.Op)
@@ -2082,47 +2159,10 @@ func (cg *CodeGenerator) emit(ins *IRInstruction, fn *IRFunction) {
 		}
 		elemSize, elemCode := cg.arrayElemSizeAndCode(elemType)
 		cg.writeLine(fmt.Sprintf("%s%s = wsk_arr_new(wsk_array_new(%s, %d));", indent, ins.Result, elemSize, elemCode))
-	case OpArrayPush:
-		fnName, argExpr := cg.arrayPushCall(ins.Arg1, ins.Metadata, ins.Arg2)
-		cg.writeLine(fmt.Sprintf("%s%s(%s);", indent, fnName, argExpr))
-		if ins.Metadata == "string" {
-			cg.writeLine(fmt.Sprintf("%sfree(%s.value);", indent, ins.Arg2))
-		}
-	case OpArrayGet:
-		cType := cg.typeToC(ins.ReturnType)
-		if ins.Metadata == "string_utf8" {
-			cg.writeLine(fmt.Sprintf("%s%s = wsk_string_char_at(%s, %s);", indent, ins.Result, ins.Arg1, ins.Arg2))
-			break
-		}
-		if ins.ReturnType == "any" {
-			cg.writeLine(fmt.Sprintf("%s%s = *(wsk_any*)wsk_array_get(%s.value, %s.value);", indent, ins.Result, ins.Arg1, ins.Arg2))
-		} else {
-			cg.writeLine(fmt.Sprintf("%s%s = *(%s*)wsk_array_get(%s.value, %s.value);", indent, ins.Result, cType, ins.Arg1, ins.Arg2))
-		}
-	case OpArraySet:
-		cType := cg.typeToC(ins.Metadata)
-		if cType == "" {
-			cType = "wsk_any"
-		}
-		cg.writeLine(fmt.Sprintf("%s*((%s*)wsk_array_get(%s.value, %s.value)) = %s;",
-			indent, cType, ins.Arg1, ins.Arg2, ins.Arg3))
-	case OpArrayLen:
-		if ins.Metadata == "string_utf8" {
-			cg.writeLine(fmt.Sprintf("%s%s = wsk_string_utf8_len(%s);", indent, ins.Result, ins.Arg1))
-		} else if ins.Metadata == "dict" {
-			cg.writeLine(fmt.Sprintf("%s%s = wsk_int_new(wsk_dict_len(%s.value));", indent, ins.Result, ins.Arg1))
-		} else {
-			cg.writeLine(fmt.Sprintf("%s%s = wsk_int_new(wsk_array_len(%s.value));", indent, ins.Result, ins.Arg1))
-		}
 	case OpRangeNew:
 		cg.writeLine(fmt.Sprintf("%s%s = wsk_arr_new(wsk_range_new(%s.value, %s.value));", indent, ins.Result, ins.Arg1, ins.Arg2))
 	case OpDictNew:
 		cg.writeLine(fmt.Sprintf("%s%s = wsk_dict_ref_new(wsk_dict_new());", indent, ins.Result))
-	case OpDictSet:
-		cg.writeLine(fmt.Sprintf("%swsk_dict_set(%s.value, %s, %s);", indent, ins.Arg1, ins.Arg2, ins.Arg3))
-		cg.writeLine(fmt.Sprintf("%sfree(%s.value);", indent, ins.Arg2))
-	case OpDictGet:
-		cg.writeLine(fmt.Sprintf("%s%s = wsk_dict_get(%s.value, %s);", indent, ins.Result, ins.Arg1, ins.Arg2))
 	case OpFreeString:
 		cg.writeLine(fmt.Sprintf("%sif (%s.value) { free(%s.value); %s.value = NULL; }", indent, ins.Arg1, ins.Arg1, ins.Arg1))
 	case OpFreeAny:
@@ -2155,8 +2195,6 @@ func (cg *CodeGenerator) emit(ins *IRInstruction, fn *IRFunction) {
 		}
 		objStruct := "WskObj_" + utils.SanitizeCIdent(ins.Metadata)
 		cg.writeLine(fmt.Sprintf("%s((%s*)%s)->%s = %s;", indent, objStruct, objAccess, ins.Arg2, ins.Arg3))
-	case OpRef:
-		cg.writeLine(fmt.Sprintf("%s%s = &%s;", indent, ins.Result, ins.Arg1))
 	case OpDeref:
 		cg.writeLine(fmt.Sprintf("%s%s = %s;", indent, ins.Result, cg.copyExpr(ins.ReturnType, "(*"+ins.Arg1+")")))
 	case OpCall:
@@ -3151,6 +3189,7 @@ func (cg *CodeGenerator) writeObjectInits() {
 			Locals:       od.Locals,
 			Instructions: od.Init,
 			VarTypes:     make(map[string]string),
+			RefVars:      od.RefVars,
 		}
 		cg.generateFunction(&fn)
 	}

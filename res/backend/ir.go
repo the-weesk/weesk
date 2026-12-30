@@ -220,6 +220,7 @@ type IRParam struct {
 type IRFunction struct {
 	ObjectOrigins  map[string]string // имя переменной → имя объекта ("" = неизвестно)
 	RefVars        map[string]bool   // имена &-параметров
+	ReturnsRef     bool              // функция возвращает ссылку (C: T*)
 	ReceiverObject string            // объект, для которого собран метод
 	ReceiverClass  string            // класс, из которого собран метод
 	ReceiverParam  string            // IR-имя параметра-this
@@ -253,8 +254,9 @@ type IRFunctionInfo struct {
 
 // IRLocal — локальная переменная: тип + имя.
 type IRLocal struct {
-	Type string
-	Name string
+	Type  string
+	Name  string
+	IsRef bool // локал-ссылка: в C это T*, память не владеет
 }
 
 // IRGlobal — глобальная константа.
@@ -270,6 +272,10 @@ type IRGlobal struct {
 	Value            IRGlobalInit
 	IsConst          bool
 	NeedsRuntimeInit bool
+	IsRef            bool   // глобальная ссылка
+	RefTarget        string // имя цели (глобальная переменная/объект)
+	RefField         string // поле объекта, если ссылка на поле
+	RefObject        string // имя объекта для RefField
 }
 
 // IRGlobalInit — инициализатор глобальной переменной.
@@ -445,7 +451,7 @@ const (
 	OpObjectGet  Opcode = "object_get"  // Result = Arg1.Arg2 (Metadata = имя объекта)
 	OpObjectSet  Opcode = "object_set"  // Arg1.Arg2 = Arg3 (Metadata = имя объекта)
 	OpFreeObject Opcode = "free_object" // освободить поля объекта и сам бокс Arg1
-	OpRef        Opcode = "ref"         // Result = &Arg1 (read-only заимствование)
+	OpRef        Opcode = "ref"         // Result = &Arg1 (или Arg1, если Arg1 уже ссылка); Arg2/Metadata — поле объекта
 	OpDeref      Opcode = "deref"       // Result = *Arg1 (значение, rvalue)
 )
 
@@ -472,6 +478,7 @@ type IRObjectDecl struct {
 	Errors   []string
 	Init     []IRInstruction
 	Locals   []IRLocal
+	RefVars  map[string]bool
 }
 
 func uitoa(n uint32) string {

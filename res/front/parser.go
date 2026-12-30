@@ -129,22 +129,17 @@ func (p *Parser) Parse() *Program {
 
 func (p *Parser) parseGlobalVarDecl() *VarDecl {
 	pos := p.pos()
-
 	if !p.isType(p.peek) {
 		return nil
 	}
-
 	varType := p.parseType()
 	if varType == "" {
 		return nil
 	}
-
-	isExport := true
-	if p.peek.Type == TOKEN_STAR {
-		isExport = false
-		p.advance()
+	isExport, isRef, ok := p.parseDeclModifiers(true)
+	if !ok {
+		return nil
 	}
-
 	if p.peek.Type != TOKEN_IDENT {
 		p.hasErrors = true
 		errors.NewFatalError("0504",
@@ -154,7 +149,6 @@ func (p *Parser) parseGlobalVarDecl() *VarDecl {
 	}
 	name := p.peek.Literal
 	p.advance()
-
 	if p.peek.Type != TOKEN_EQUALS {
 		p.hasErrors = true
 		errors.NewFatalError("0557",
@@ -163,12 +157,10 @@ func (p *Parser) parseGlobalVarDecl() *VarDecl {
 		return nil
 	}
 	p.advance()
-
 	expr := p.parseExpression()
 	if expr == nil {
 		return nil
 	}
-
 	if p.peek.Type == TOKEN_SEMICOLON {
 		p.advance()
 	}
@@ -182,7 +174,6 @@ func (p *Parser) parseGlobalVarDecl() *VarDecl {
 		isArray = true
 		elemType = "any"
 	}
-
 	return &VarDecl{
 		Position: pos,
 		Name:     name,
@@ -190,6 +181,7 @@ func (p *Parser) parseGlobalVarDecl() *VarDecl {
 		ElemType: elemType,
 		IsArray:  isArray,
 		IsExport: isExport,
+		IsRef:    isRef,
 		Expr:     expr,
 	}
 }
@@ -352,10 +344,9 @@ func (p *Parser) parseFunction() *Function {
 		return nil
 	}
 
-	isExport := true
-	if p.peek.Type == TOKEN_STAR {
-		isExport = false
-		p.advance()
+	isExport, returnsRef, modsOK := p.parseDeclModifiers(true)
+	if !modsOK {
+		return nil
 	}
 
 	if p.peek.Type != TOKEN_IDENT {
@@ -490,18 +481,7 @@ func (p *Parser) parseFunction() *Function {
 		return nil
 	}
 
-	debug.Debug("Created func %p, dep=%v, tip=%q\n", &Function{Position: pos,
-		NamePos:       namePos,
-		Name:          name,
-		ReturnType:    retType,
-		Params:        params,
-		Body:          body,
-		IsExport:      isExport,
-		IsAsync:       isAsync,
-		File:          p.FileName,
-		Deprecated:    deprecated,
-		DeprecatedTip: deprecatedTip}, deprecated, deprecatedTip)
-	return &Function{
+	fn := &Function{
 		Position:      pos,
 		NamePos:       namePos,
 		Name:          name,
@@ -513,7 +493,10 @@ func (p *Parser) parseFunction() *Function {
 		File:          p.FileName,
 		Deprecated:    deprecated,
 		DeprecatedTip: deprecatedTip,
+		ReturnsRef:    returnsRef,
 	}
+	debug.Debug("Created func %p, dep=%v, tip=%q, ref=%v\n", fn, deprecated, deprecatedTip, returnsRef)
+	return fn
 }
 
 func (p *Parser) parseBlock() *Block {
@@ -681,8 +664,9 @@ func (p *Parser) parseStatement() Node {
 		return p.parseIncludeC()
 
 	case TOKEN_IDENT:
-		// `Type name ...` — объявление; иначе присваивание/вызов/индекс.
-		if p.peekNext().Type == TOKEN_IDENT {
+		// `Type name ...` / `Type &name ...` — объявление; иначе присваивание/вызов.
+		next := p.peekNext().Type
+		if next == TOKEN_IDENT || next == TOKEN_AMPERSAND {
 			return p.parseVarDecl()
 		}
 		return p.parseAssignmentOrCall()
@@ -804,71 +788,14 @@ func (p *Parser) parseConstVarDeclAfterConst(pos Position, allowStar bool) Node 
 	if p.hasErrors || errors.HasFatal() {
 		return nil
 	}
-
 	varType := p.parseType()
 	if varType == "" {
 		return nil
 	}
-
-	isExport := true
-	if p.peek.Type == TOKEN_STAR {
-		if !allowStar {
-			p.hasErrors = true
-			errors.NewFatalError("0562",
-				"Unexpected '*' — private constants are only allowed at module level",
-				p.peek.Line, p.peek.Column, p.FileName)
-			return nil
-		}
-		isExport = false
-		p.advance()
+	isExport, isRef, ok := p.parseDeclModifiers(allowStar)
+	if !ok {
+		return nil
 	}
-
-	if strings.HasPrefix(varType, "arr") {
-		elemType := parseArrayElemTypeFromFullType(varType)
-		if elemType == "" {
-			elemType = "any"
-		}
-
-		if p.peek.Type != TOKEN_IDENT {
-			p.hasErrors = true
-			errors.NewFatalError("0504",
-				fmt.Sprintf("Expected variable name, got '%s'", p.peek.Literal),
-				p.peek.Line, p.peek.Column, p.FileName)
-			return nil
-		}
-		name := p.peek.Literal
-		p.advance()
-
-		if p.peek.Type != TOKEN_EQUALS {
-			p.hasErrors = true
-			errors.NewFatalError("0557",
-				fmt.Sprintf("const requires initializer: 'const %s %s = ...'", varType, name),
-				p.peek.Line, p.peek.Column, p.FileName)
-			return nil
-		}
-		p.advance()
-
-		expr := p.parseExpression()
-		if expr == nil {
-			return nil
-		}
-
-		if p.peek.Type == TOKEN_SEMICOLON {
-			p.advance()
-		}
-
-		return &VarDecl{
-			Position: pos,
-			Name:     name,
-			Type:     "arr",
-			ElemType: elemType,
-			Expr:     expr,
-			IsArray:  true,
-			IsConst:  true,
-			IsExport: isExport,
-		}
-	}
-
 	if p.peek.Type != TOKEN_IDENT {
 		p.hasErrors = true
 		errors.NewFatalError("0504",
@@ -878,7 +805,6 @@ func (p *Parser) parseConstVarDeclAfterConst(pos Position, allowStar bool) Node 
 	}
 	name := p.peek.Literal
 	p.advance()
-
 	if p.peek.Type != TOKEN_EQUALS {
 		p.hasErrors = true
 		errors.NewFatalError("0557",
@@ -887,16 +813,31 @@ func (p *Parser) parseConstVarDeclAfterConst(pos Position, allowStar bool) Node 
 		return nil
 	}
 	p.advance()
-
 	expr := p.parseExpression()
 	if expr == nil {
 		return nil
 	}
-
 	if p.peek.Type == TOKEN_SEMICOLON {
 		p.advance()
 	}
 
+	if strings.HasPrefix(varType, "arr") {
+		elemType := parseArrayElemTypeFromFullType(varType)
+		if elemType == "" {
+			elemType = "any"
+		}
+		return &VarDecl{
+			Position: pos,
+			Name:     name,
+			Type:     "arr",
+			ElemType: elemType,
+			Expr:     expr,
+			IsArray:  true,
+			IsConst:  true,
+			IsExport: isExport,
+			IsRef:    isRef,
+		}
+	}
 	return &VarDecl{
 		Position: pos,
 		Name:     name,
@@ -905,6 +846,7 @@ func (p *Parser) parseConstVarDeclAfterConst(pos Position, allowStar bool) Node 
 		IsArray:  false,
 		IsConst:  true,
 		IsExport: isExport,
+		IsRef:    isRef,
 	}
 }
 
@@ -1479,59 +1421,7 @@ func (p *Parser) parseVarDecl() Node {
 	if p.hasErrors || errors.HasFatal() {
 		return nil
 	}
-
 	pos := p.pos()
-
-	if p.peek.Literal == "arr" {
-		fullType := p.parseType()
-		if p.hasErrors || errors.HasFatal() {
-			return nil
-		}
-		if fullType == "" {
-			p.hasErrors = true
-			errors.NewFatalError("0513", "Expected array type",
-				pos.Line, pos.Column, p.FileName)
-			return nil
-		}
-
-		elemType := parseArrayElemTypeFromFullType(fullType)
-		if elemType == "" {
-			elemType = "any"
-		}
-
-		if p.peek.Type != TOKEN_IDENT {
-			p.hasErrors = true
-			errors.NewFatalError("0504",
-				fmt.Sprintf("Expected variable name, got '%s'", p.peek.Literal),
-				p.peek.Line, p.peek.Column, p.FileName)
-			return nil
-		}
-		name := p.peek.Literal
-		p.advance()
-
-		var expr Node
-		if p.peek.Type == TOKEN_EQUALS {
-			p.advance()
-			expr = p.parseExpression()
-			if expr == nil {
-				return nil
-			}
-		}
-
-		if p.peek.Type == TOKEN_SEMICOLON {
-			p.advance()
-		}
-
-		return &VarDecl{
-			Position: pos,
-			Name:     name,
-			Type:     "arr",
-			ElemType: elemType,
-			Expr:     expr,
-			IsArray:  true,
-		}
-	}
-
 	if !p.isType(p.peek) {
 		p.hasErrors = true
 		errors.NewFatalError("0504",
@@ -1539,12 +1429,14 @@ func (p *Parser) parseVarDecl() Node {
 			p.peek.Line, p.peek.Column, p.FileName)
 		return nil
 	}
-
 	varType := p.parseType()
 	if varType == "" {
 		return nil
 	}
-
+	_, isRef, ok := p.parseDeclModifiers(false)
+	if !ok {
+		return nil
+	}
 	if p.peek.Type != TOKEN_IDENT {
 		p.hasErrors = true
 		errors.NewFatalError("0504",
@@ -1563,17 +1455,39 @@ func (p *Parser) parseVarDecl() Node {
 			return nil
 		}
 	}
-
+	if isRef && expr == nil {
+		p.hasErrors = true
+		errors.NewFatalError("0557",
+			fmt.Sprintf("Reference '%s' requires a target: '%s &%s = target'", varType, varType, name),
+			pos.Line, pos.Column, p.FileName)
+		return nil
+	}
 	if p.peek.Type == TOKEN_SEMICOLON {
 		p.advance()
 	}
 
+	if strings.HasPrefix(varType, "arr") {
+		elemType := parseArrayElemTypeFromFullType(varType)
+		if elemType == "" {
+			elemType = "any"
+		}
+		return &VarDecl{
+			Position: pos,
+			Name:     name,
+			Type:     "arr",
+			ElemType: elemType,
+			Expr:     expr,
+			IsArray:  true,
+			IsRef:    isRef,
+		}
+	}
 	return &VarDecl{
 		Position: pos,
 		Name:     name,
 		Type:     varType,
 		Expr:     expr,
 		IsArray:  false,
+		IsRef:    isRef,
 	}
 }
 
@@ -3701,4 +3615,48 @@ func (p *Parser) ParseRest(imports []*Import) *Program {
 		}
 	}
 	return prog
+}
+
+// parseDeclModifiers — модификаторы между типом и именем:
+//
+//	'*' — приватность (только на уровне модуля, allowStar)
+//	'&' — ссылка
+//
+// Порядок любой: 'int &*f', 'int *&f'. Повтор одного и того же — ошибка.
+func (p *Parser) parseDeclModifiers(allowStar bool) (isExport bool, isRef bool, ok bool) {
+	isExport = true
+	seenStar, seenAmp := false, false
+	for {
+		switch p.peek.Type {
+		case TOKEN_STAR:
+			if !allowStar {
+				p.hasErrors = true
+				errors.NewFatalError("0562",
+					"Unexpected '*' — private names are only allowed at module level",
+					p.peek.Line, p.peek.Column, p.FileName)
+				return false, false, false
+			}
+			if seenStar {
+				p.hasErrors = true
+				errors.NewFatalError("0562", "Duplicate '*' modifier",
+					p.peek.Line, p.peek.Column, p.FileName)
+				return false, false, false
+			}
+			seenStar = true
+			isExport = false
+			p.advance()
+		case TOKEN_AMPERSAND:
+			if seenAmp {
+				p.hasErrors = true
+				errors.NewFatalError("0562", "Duplicate '&' modifier — references to references do not exist",
+					p.peek.Line, p.peek.Column, p.FileName)
+				return false, false, false
+			}
+			seenAmp = true
+			isRef = true
+			p.advance()
+		default:
+			return isExport, isRef, true
+		}
+	}
 }

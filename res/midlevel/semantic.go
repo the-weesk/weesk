@@ -26,6 +26,10 @@ type SemanticAnalyzer struct {
 	ClassTypes       map[string]*front.ClassDecl
 	ObjectOrigin     map[string]string
 	RefVars          map[string]bool
+	RefTargets       map[string]*RefTarget // имя &-переменной → конечная цель
+	GlobalRefTargets map[string]*RefTarget // глобальные &-переменные
+	refReadOK        int                   // >0: ссылка легальна в этой позиции
+	skipRefGuard     bool                  // одноразовый пропуск проверки верхнего узла
 	CurrentObject    *front.ObjectDecl
 	CurrentClass     *front.ClassDecl
 	EnumTypes        map[string]*front.EnumDecl // имя enum → decl
@@ -47,6 +51,8 @@ func NewSemanticAnalyzer(prog *front.Program) *SemanticAnalyzer {
 		ClassTypes:       make(map[string]*front.ClassDecl),
 		ObjectOrigin:     make(map[string]string),
 		RefVars:          make(map[string]bool),
+		RefTargets:       make(map[string]*RefTarget),
+		GlobalRefTargets: make(map[string]*RefTarget),
 		EnumTypes:        make(map[string]*front.EnumDecl),
 		enumValueOwner:   make(map[string]string),
 		enumValueOrdinal: make(map[string]int),
@@ -186,6 +192,8 @@ func (sa *SemanticAnalyzer) Analyze() bool {
 		sa.registerFunction(fn)
 	}
 
+	sa.inferRefOrigins()
+
 	if !sa.checkMain() {
 		return false
 	}
@@ -210,8 +218,13 @@ func (sa *SemanticAnalyzer) Analyze() bool {
 }
 
 func (sa *SemanticAnalyzer) registerGlobalVars() {
+	sa.CurrentScope = sa.GlobalScope
 	for _, g := range sa.Program.GlobalVars {
 		if g == nil {
+			continue
+		}
+		if g.IsRef {
+			sa.registerGlobalRef(g)
 			continue
 		}
 		if existing := sa.GlobalScope.ResolveLocal(g.Name); existing != nil {
@@ -460,6 +473,7 @@ func (sa *SemanticAnalyzer) analyzeFunction(fn *front.Function) {
 	sa.LoopDepth = 0
 	sa.resetObjectOrigins()
 	sa.RefVars = make(map[string]bool)
+	sa.RefTargets = make(map[string]*RefTarget)
 
 	sa.CurrentScope = NewScope(sa.GlobalScope, false)
 	defer func() {
@@ -508,6 +522,7 @@ func (sa *SemanticAnalyzer) analyzeFunction(fn *front.Function) {
 		sa.CurrentScope.Define(param.Name, SYM_VARIABLE, param.Type, false)
 		if param.IsRef {
 			sa.RefVars[param.Name] = true
+			sa.RefTargets[param.Name] = &RefTarget{Type: param.Type, Root: param.Name}
 		}
 	}
 
@@ -528,6 +543,11 @@ func (sa *SemanticAnalyzer) analyzeFunction(fn *front.Function) {
 
 	// === ASYNC checks ===
 	if fn.IsAsync {
+		if fn.ReturnsRef {
+			sa.addError("1599",
+				fmt.Sprintf("async function '%s' cannot return a reference — its result is published through a future", fn.Name),
+				fn.GetNameLine(), fn.GetNameColumn(), sa.CurrentFile)
+		}
 		// async char — не поддерживается.
 		if fn.ReturnType == "char" {
 			sa.addError("0665",
@@ -605,7 +625,6 @@ func (sa *SemanticAnalyzer) analyzeBlock(block *front.Block, isFunctionBody bool
 	}
 }
 
-// analyzeStatement — statement-level CallExpr: fire-and-forget разрешён для async.
 func (sa *SemanticAnalyzer) analyzeStatement(stmt front.Node) {
 	if isNotReady(stmt) {
 		sa.addError("0598", "Expected statement, got 'notready' literal",
@@ -616,6 +635,10 @@ func (sa *SemanticAnalyzer) analyzeStatement(stmt front.Node) {
 		if target := sa.resolveFunction(sa.callLookupName(call)); target != nil && target.IsAsync {
 			sa.analyzeCallArgs(call.Name, call.Args, target, call.GetLine(), call.GetColumn())
 			return
+		}
+		// Результат-ссылка, брошенный как statement, — просто вызов.
+		if sa.isRefExpr(call) {
+			sa.skipRefGuard = true
 		}
 	}
 	sa.analyzeNode(stmt)
@@ -643,6 +666,16 @@ func (sa *SemanticAnalyzer) analyzePostfix(pe *front.PostfixExpr) front.Node {
 }
 
 func (sa *SemanticAnalyzer) analyzeNode(node front.Node) front.Node {
+	if node != nil {
+		if sa.skipRefGuard {
+			sa.skipRefGuard = false
+		} else if sa.refReadOK == 0 && sa.isRefExpr(node) {
+			sa.addError("1599",
+				"Reference used as a value — use '*expr' to copy the value, or bind another reference with '&'",
+				node.GetLine(), node.GetColumn(), sa.CurrentFile)
+			return node
+		}
+	}
 	switch n := node.(type) {
 	case *front.NotReady:
 		return n
@@ -754,13 +787,6 @@ func (sa *SemanticAnalyzer) analyzeFieldAccess(fa *front.FieldAccess) front.Node
 		return fa
 	}
 	if _, handled := sa.enumQualifiedValue(fa.Object, fa.Field, true, fa.GetLine(), fa.GetColumn()); handled {
-		return fa
-	}
-	if sa.RefVars[fa.Object] {
-		sa.addError("1581",
-			fmt.Sprintf("Cannot access field through reference '%s' — copy it first: 'Object local = *%s'",
-				fa.Object, fa.Object),
-			fa.GetLine(), fa.GetColumn(), sa.CurrentFile)
 		return fa
 	}
 	if od := sa.objectByName(fa.Object); od != nil {
@@ -875,7 +901,6 @@ func (sa *SemanticAnalyzer) analyzeUnary(unary *front.UnaryExpr) front.Node {
 		}
 		return unary
 	}
-
 	if unary.Op == "&" {
 		return sa.analyzeRef(unary)
 	}
@@ -883,7 +908,10 @@ func (sa *SemanticAnalyzer) analyzeUnary(unary *front.UnaryExpr) front.Node {
 		return sa.analyzeDeref(unary)
 	}
 	if unary.Op == "$" {
+		// Оператор $ автоматически разыменовывает ссылки
+		sa.refReadOK++
 		sa.analyzeNode(unary.Expr)
+		sa.refReadOK--
 		return unary
 	}
 	if unary.Op == "!" {
@@ -913,6 +941,9 @@ func (sa *SemanticAnalyzer) analyzeUnary(unary *front.UnaryExpr) front.Node {
 }
 
 func (sa *SemanticAnalyzer) analyzeVarDecl(decl *front.VarDecl) front.Node {
+	if decl.IsRef {
+		return sa.analyzeRefVarDecl(decl)
+	}
 	// === Union T<...> ===
 	if utils.IsUnionType(decl.Type) {
 		types := utils.ParseUnionTypes(decl.Type)
@@ -1739,29 +1770,36 @@ func (sa *SemanticAnalyzer) analyzeIdent(ident *front.Ident) front.Node {
 }
 
 func (sa *SemanticAnalyzer) analyzeReturn(ret *front.ReturnStmt) front.Node {
+	// '&'-возврат: проверка цели (глобальность, тип) — в analyzeRefReturn.
+	// ДО старых запретов: 'return &global' здесь легален.
+	if sa.CurrentFunction != nil && sa.CurrentFunction.ReturnsRef {
+		return sa.analyzeRefReturn(ret)
+	}
+
 	if ret.Expr != nil {
-		switch e := ret.Expr.(type) {
-		case *front.Ident:
-			if e.Name == "this" || e.Name == "self" {
+		if id, ok := ret.Expr.(*front.Ident); ok {
+			if id.Name == "this" || id.Name == "self" {
 				sa.addError("1589",
-					fmt.Sprintf("Cannot return '%s' — return a field instead: 'return this.field'", e.Name),
+					fmt.Sprintf("Cannot return '%s' — return a field instead: 'return this.field'", id.Name),
 					ret.GetLine(), ret.GetColumn(), sa.CurrentFile)
 				return ret
 			}
-			if sa.RefVars[e.Name] {
+			if sa.RefVars[id.Name] {
 				sa.addError("1589",
-					fmt.Sprintf("Cannot return reference '%s' — return a value: 'return *%s'", e.Name, e.Name),
-					ret.GetLine(), ret.GetColumn(), sa.CurrentFile)
-				return ret
-			}
-		case *front.UnaryExpr:
-			if e.Op == "&" {
-				sa.addError("1589", "Cannot return a reference",
+					fmt.Sprintf("Cannot return reference '%s' — return a value: 'return *%s'", id.Name, id.Name),
 					ret.GetLine(), ret.GetColumn(), sa.CurrentFile)
 				return ret
 			}
 		}
+		if sa.isRefExpr(ret.Expr) {
+			sa.addError("1589",
+				fmt.Sprintf("Function '%s' returns a value — dereference the reference: 'return *expr'",
+					sa.CurrentFunction.Name),
+				ret.GetLine(), ret.GetColumn(), sa.CurrentFile)
+			return ret
+		}
 	}
+
 	if sa.CurrentFunction.ReturnType == "void" {
 		if ret.Expr != nil {
 			sa.addError("1515", "Cannot return value from void function",
@@ -1769,7 +1807,6 @@ func (sa *SemanticAnalyzer) analyzeReturn(ret *front.ReturnStmt) front.Node {
 		}
 		return ret
 	}
-
 	if utils.IsUnionType(sa.CurrentFunction.ReturnType) {
 		if ret.Expr == nil {
 			sa.addError("1517",
@@ -1789,7 +1826,6 @@ func (sa *SemanticAnalyzer) analyzeReturn(ret *front.ReturnStmt) front.Node {
 		}
 		return ret
 	}
-
 	if ret.Expr != nil {
 		exprType := sa.analyzeExpressionAndGetType(ret.Expr)
 		if exprType == "void" {
@@ -1832,80 +1868,88 @@ func (sa *SemanticAnalyzer) checkCallArgType(idx int, arg front.Node, param *fro
 	}
 	ref, isRef := arg.(*front.UnaryExpr)
 	isRef = isRef && ref.Op == "&"
+
 	if param.IsRef {
 		if isRef {
-			base := sa.getNodeType(ref.Expr)
-			if base != param.Type && base != "" && param.Type != "any" {
+			sa.refReadOK++
+			target, ok := sa.refTargetOf(ref.Expr, true)
+			sa.refReadOK--
+			if !ok {
+				return
+			}
+			if !sa.refTypeAccepts(param.Type, target.Type) {
 				sa.addError("1520",
-					fmt.Sprintf("Argument %d type mismatch: expected '%s', got '%s'",
-						idx+1, param.Type, base),
+					fmt.Sprintf("Argument %d type mismatch: expected '%s', got '%s'", idx+1, param.Type, target.Type),
 					arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
 			}
 			return
 		}
-		if id, ok := arg.(*front.Ident); ok && sa.RefVars[id.Name] {
-			if id.Name != param.Type && param.Type != "any" {
-				base := sa.getNodeType(id)
-				if base != param.Type && base != "" {
-					sa.addError("1520",
-						fmt.Sprintf("Argument %d type mismatch: expected '%s', got '%s'",
-							idx+1, param.Type, base),
-						arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
-				}
+		got := ""
+		switch a := arg.(type) {
+		case *front.Ident:
+			if a.Name == "this" && sa.CurrentObject != nil {
+				got = "Object"
+			} else if sa.isRefVarName(a.Name) {
+				got = sa.getNodeType(a)
+			}
+		case *front.CallExpr:
+			if sa.isRefExpr(a) {
+				got = sa.getNodeType(a)
+			}
+		}
+		if got != "" || (arg != nil && sa.isRefExpr(arg)) {
+			if !sa.refTypeAccepts(param.Type, got) {
+				sa.addError("1520",
+					fmt.Sprintf("Argument %d type mismatch: expected '%s', got '%s'", idx+1, param.Type, got),
+					arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
 			}
 			return
 		}
 		sa.addError("1592",
-			fmt.Sprintf("Argument %d: parameter '%s' is a reference — pass '&value'", idx+1, param.Name),
+			fmt.Sprintf("Argument %d: parameter '%s' is a reference — pass '&value' or an existing reference", idx+1, param.Name),
 			arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
 		return
 	}
+
 	if isRef {
 		sa.addError("1593",
 			fmt.Sprintf("Argument %d: parameter '%s' is not a reference — remove '&'", idx+1, param.Name),
 			arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
 		return
 	}
+
 	argType := sa.getNodeType(arg)
 	paramType := param.Type
 
 	if utils.IsUnionType(paramType) {
 		if argType == "void" {
-			sa.addError("1552",
-				fmt.Sprintf("Cannot pass null to union parameter %d", idx+1),
+			sa.addError("1552", fmt.Sprintf("Cannot pass null to union parameter %d", idx+1),
 				arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
 			return
 		}
 		if !utils.IsTypeInUnion(paramType, argType) && argType != "" {
 			sa.addError("0612",
-				fmt.Sprintf("Argument %d: type '%s' is not in union '%s'",
-					idx+1, argType, paramType),
+				fmt.Sprintf("Argument %d: type '%s' is not in union '%s'", idx+1, argType, paramType),
 				arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
 		}
 		return
 	}
-
 	if argType == "void" && paramType == "any" {
-		sa.addError("1552",
-			fmt.Sprintf("Cannot pass null to 'any' parameter %d", idx+1),
+		sa.addError("1552", fmt.Sprintf("Cannot pass null to 'any' parameter %d", idx+1),
 			arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
 		return
 	}
-
 	if utils.IsArrayType(paramType) && utils.IsArrayType(argType) {
 		if !sa.arrayArgCompatible(paramType, argType) {
 			sa.addError("1520",
-				fmt.Sprintf("Argument %d type mismatch: expected '%s', got '%s'",
-					idx+1, paramType, argType),
+				fmt.Sprintf("Argument %d type mismatch: expected '%s', got '%s'", idx+1, paramType, argType),
 				arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
 		}
 		return
 	}
-
 	if argType != paramType && argType != "" && paramType != "any" {
 		sa.addError("1520",
-			fmt.Sprintf("Argument %d type mismatch: expected '%s', got '%s'",
-				idx+1, paramType, argType),
+			fmt.Sprintf("Argument %d type mismatch: expected '%s', got '%s'", idx+1, paramType, argType),
 			arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
 	}
 }
@@ -1960,7 +2004,13 @@ func (sa *SemanticAnalyzer) analyzeCallArgs(
 			}
 			continue
 		}
-		sa.analyzeNode(arg)
+		if param.IsRef {
+			// Аргумент &-параметра — цель ссылки, а не значение:
+			// 'this', готовые ссылки и '&x' здесь легальны.
+			sa.analyzeRefOperand(arg)
+		} else {
+			sa.analyzeNode(arg)
+		}
 		sa.checkCallArgType(i, arg, param)
 	}
 
@@ -3437,11 +3487,18 @@ func (sa *SemanticAnalyzer) objectField(od *front.ObjectDecl, name string) *fron
 	return nil
 }
 
-// exprOrigin — какое объектное имя лежит в выражении ("" — происхождение неизвестно).
 func (sa *SemanticAnalyzer) exprOrigin(expr front.Node) string {
 	switch e := expr.(type) {
 	case *front.ObjectInstance:
 		return e.ObjectName
+	case *front.UnaryExpr:
+		if e.Op == "&" || e.Op == "*" {
+			return sa.exprOrigin(e.Expr)
+		}
+	case *front.CallExpr:
+		if fn := sa.refCallTarget(e); fn != nil && fn.ReturnsRef && fn.ReturnType == "Object" {
+			return fn.RefOrigin
+		}
 	case *front.Ident:
 		if od := sa.objectByName(e.Name); od != nil {
 			return od.Name
@@ -3601,13 +3658,6 @@ func (sa *SemanticAnalyzer) analyzeMethodCall(call *front.CallExpr) front.Node {
 	}
 	od := sa.objectByName(recv)
 	if od == nil {
-		if sa.RefVars[recv] {
-			sa.addError("1581",
-				fmt.Sprintf("Cannot call method through reference '%s' — copy it first: 'Object local = *%s'",
-					recv, recv),
-				call.GetLine(), call.GetColumn(), sa.CurrentFile)
-			return call
-		}
 		sym := sa.CurrentScope.Resolve(recv)
 		if sym == nil || sym.Type != "Object" {
 			sa.addError("1514",
@@ -3649,55 +3699,6 @@ func (sa *SemanticAnalyzer) warnIfDeprecated(fn *front.Function, name string, li
 	errors.NewWarningWithTip("2006",
 		fmt.Sprintf("Function '%s' is deprecated", name),
 		line, col, sa.CurrentFile, tip)
-}
-
-// analyzeRef — '&value': только аргумент &-параметра; ссылка на ссылку запрещена.
-func (sa *SemanticAnalyzer) analyzeRef(unary *front.UnaryExpr) front.Node {
-	id, ok := unary.Expr.(*front.Ident)
-	if !ok {
-		// &значение — ссылка на временное значение (литерал/выражение).
-		// Оно материализуется в локал, запись в него не влияет на вызывающего.
-		sa.analyzeNode(unary.Expr)
-		if sa.getNodeType(unary.Expr) == "void" {
-			sa.addError("1590", "'&' cannot be applied to a void value",
-				unary.GetLine(), unary.GetColumn(), sa.CurrentFile)
-		}
-		return unary
-	}
-	if id.Name == "this" || id.Name == "self" {
-		sa.addError("1590",
-			fmt.Sprintf("Cannot take '&%s' — it is already a reference", id.Name),
-			unary.GetLine(), unary.GetColumn(), sa.CurrentFile)
-		return unary
-	}
-	if sa.RefVars[id.Name] {
-		sa.addError("1590",
-			fmt.Sprintf("Cannot take '&%s' — a reference cannot refer to a reference", id.Name),
-			unary.GetLine(), unary.GetColumn(), sa.CurrentFile)
-		return unary
-	}
-	if sa.objectByName(id.Name) == nil && sa.CurrentScope.Resolve(id.Name) == nil {
-		sa.addError("1514",
-			fmt.Sprintf("Undefined identifier '%s'", id.Name),
-			unary.GetLine(), unary.GetColumn(), sa.CurrentFile)
-	}
-	return unary
-}
-
-// analyzeDeref — '*n': n должен быть ссылкой (или '&x', тогда *&x ≡ x).
-func (sa *SemanticAnalyzer) analyzeDeref(unary *front.UnaryExpr) front.Node {
-	if inner, ok := unary.Expr.(*front.UnaryExpr); ok && inner.Op == "&" {
-		sa.analyzeNode(inner)
-		return unary
-	}
-	id, ok := unary.Expr.(*front.Ident)
-	if !ok || !sa.RefVars[id.Name] {
-		sa.addError("1591", "'*' requires a reference (a '&'-parameter)",
-			unary.GetLine(), unary.GetColumn(), sa.CurrentFile)
-		sa.analyzeNode(unary.Expr)
-		return unary
-	}
-	return unary
 }
 
 // analyzeObjectInstance — A{} / A{field: value}: копия объекта с оверрайдами.
