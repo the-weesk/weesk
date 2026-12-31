@@ -817,3 +817,21 @@ string normalize(string source) {
     ~~~
 	return null
 }
+
+string trim(string source) {
+    includeC ~~~
+        if (source.__is_null || !source.value) return WSK_NULL_string;
+        int len = (int)strlen(source.value);
+        int start = 0, end = len;
+        while (start < end && isspace((unsigned char)source.value[start])) start++;
+        while (end > start && isspace((unsigned char)source.value[end - 1])) end--;
+        if (start == 0 && end == len) {
+            return wsk_string_new(source.value);
+        }
+        char* b = (char*)malloc((size_t)(end - start) + 1);
+        memcpy(b, source.value + start, (size_t)(end - start));
+        b[end - start] = '\0';
+        return wsk_string_new_take(b);
+    ~~~
+	return null
+}

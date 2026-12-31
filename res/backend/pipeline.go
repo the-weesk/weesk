@@ -1210,6 +1210,7 @@ func (p *Pipeline) processTry(try *front.TryStmt, irFn *IRFunction) {
 	irFn.Locals = append(irFn.Locals, IRLocal{Type: "try_frame", Name: frameVar})
 	errorVar := p.newTemp()
 	irFn.Locals = append(irFn.Locals, IRLocal{Type: "error_ptr", Name: errorVar})
+
 	p.TryFrames = append(p.TryFrames, frameVar)
 
 	irFn.Instructions = append(irFn.Instructions, IRInstruction{
@@ -1217,13 +1218,23 @@ func (p *Pipeline) processTry(try *front.TryStmt, irFn *IRFunction) {
 		Result: frameVar,
 		Arg1:   catchLabels[0],
 	})
+
 	p.processBlock(try.Body, irFn)
+
+	// Нормальный выход: фрейм снимается ЗДЕСЬ, иначе goto endLabel
+	// перепрыгивает единственный wsk_try_pop (утечка WskCleanup + мёртвый фрейм).
+	irFn.Instructions = append(irFn.Instructions, IRInstruction{
+		Op:   OpTryPop,
+		Arg1: frameVar,
+	})
+	if n := len(p.TryFrames); n > 0 && p.TryFrames[n-1] == frameVar {
+		p.TryFrames = p.TryFrames[:n-1]
+	}
 	irFn.Instructions = append(irFn.Instructions, IRInstruction{
 		Op:   OpGoto,
 		Arg1: endLabel,
 	})
 
-	framePopped := false
 	for i, clause := range try.Catches {
 		irFn.Instructions = append(irFn.Instructions, IRInstruction{
 			Op:     OpLabel,
@@ -1233,12 +1244,6 @@ func (p *Pipeline) processTry(try *front.TryStmt, irFn *IRFunction) {
 			Op:   OpTryPop,
 			Arg1: frameVar,
 		})
-		if !framePopped {
-			if len(p.TryFrames) > 0 && p.TryFrames[len(p.TryFrames)-1] == frameVar {
-				p.TryFrames = p.TryFrames[:len(p.TryFrames)-1]
-			}
-			framePopped = true
-		}
 		irFn.Instructions = append(irFn.Instructions, IRInstruction{
 			Op:     OpTryGetError,
 			Result: errorVar,
@@ -1267,28 +1272,37 @@ func (p *Pipeline) processTry(try *front.TryStmt, irFn *IRFunction) {
 			})
 		}
 
-		// Имя catch-переменной блочное, а локалы IR — плоские.
-		// При коллизии (второй catch с тем же именем, параметр или локал
-		// с таким именем) даём переменной уникальное IR-имя и переписываем
-		// операнды в теле catch. Тип для резолва полей остаётся под
-		// исходным именем в VarTypes — он актуален, пока идёт это тело.
-		irName := clause.VarName
+		// Catch-переменная: имя блочное, локалы IR плоские. Каждый catch
+		// получает СВОЙ локал (иначе два 'as e' с разными типами ошибок
+		// схлопываются в один при дедупликации Locals), а тело резолвит
+		// исходное имя через отдельный скоуп.
 		if clause.VarName != "" {
 			typeName := errorTypeSimpleName(clause.TypeName)
-			irName = p.declareLocal(clause.VarName)
-			irFn.Locals = append(irFn.Locals, IRLocal{Type: typeName + "*", Name: irName})
-			if irFn.VarTypes != nil {
-				irFn.VarTypes[clause.VarName] = typeName
+			cTypeName := typeName
+			if cTypeName == "Error" {
+				cTypeName = "WskError" // C-структура базовой ошибки
 			}
+			irName := clause.VarName + "__" + p.newLabel()
+			irFn.Locals = append(irFn.Locals, IRLocal{Type: cTypeName + "*", Name: irName})
+			if irFn.VarTypes == nil {
+				irFn.VarTypes = make(map[string]string)
+			}
+			irFn.VarTypes[irName] = typeName
 			irFn.Instructions = append(irFn.Instructions, IRInstruction{
 				Op:     OpErrorCast,
-				Result: clause.VarName,
+				Result: irName,
 				Arg1:   errorVar,
 				Arg2:   typeName,
 			})
+			p.pushScope()
+			p.scopeStack[len(p.scopeStack)-1][clause.VarName] = irName
+			if clause.Body != nil {
+				p.processBlock(clause.Body, irFn)
+			}
+			p.popScope()
+		} else if clause.Body != nil {
+			p.processBlock(clause.Body, irFn)
 		}
-
-		p.processBlock(clause.Body, irFn)
 
 		irFn.Instructions = append(irFn.Instructions, IRInstruction{
 			Op:   OpErrorFree,
@@ -1325,15 +1339,6 @@ func (p *Pipeline) processTry(try *front.TryStmt, irFn *IRFunction) {
 		})
 	}
 
-	if !framePopped {
-		if len(p.TryFrames) > 0 && p.TryFrames[len(p.TryFrames)-1] == frameVar {
-			p.TryFrames = p.TryFrames[:len(p.TryFrames)-1]
-		}
-		irFn.Instructions = append(irFn.Instructions, IRInstruction{
-			Op:   OpTryPop,
-			Arg1: frameVar,
-		})
-	}
 	irFn.Instructions = append(irFn.Instructions, IRInstruction{
 		Op:     OpLabel,
 		Result: endLabel,

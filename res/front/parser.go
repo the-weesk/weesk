@@ -628,7 +628,7 @@ func (p *Parser) parseStatement() Node {
 				pos.Line, pos.Column, p.FileName)
 			return nil
 
-		case "int", "string", "float", "double", "bool", "char", "arr", "dict", "any", "T", "Object":
+		case "int", "long", "uwee", "wee", "string", "float", "double", "bool", "char", "arr", "dict", "any", "T", "Object":
 			return p.parseVarDecl()
 		case "this", "self":
 			return p.parseAssignmentOrCall()

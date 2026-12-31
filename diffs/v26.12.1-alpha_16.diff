@@ -1,0 +1,5 @@
++ Added 'std/os'
++ Added 'std/files'
++ Added 'std/terminal'
+! Fixed bug with 'uwee', 'wee', 'long' types
+! Fixed memory leaks in try-catch

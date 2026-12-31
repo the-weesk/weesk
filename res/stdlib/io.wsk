@@ -18,8 +18,8 @@ string *__wsk__std_io_input(string prompt = "") {
         }
         return wsk_string_new(buffer);
     ~~~
-    prompt = ""
-    return ""
+	prompt = ""
+	return ""
 }
 
 void sendln(any msg) {
@@ -41,5 +41,5 @@ void sendf(any msg) {
 }
 
 string input(string prefix = "") {
-    return __wsk__std_io_input(prefix)
+	return __wsk__std_io_input(prefix)
 }

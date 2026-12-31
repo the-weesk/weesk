@@ -1,0 +1,1149 @@
+/* ------------------------------------
+                std/files
+    ---------------------------------
+      SPDX-License-Identifier: MIT
+      Copyrights (c) 2026 iamtowvee
+  ------------------------------------- */
+
+/* === Errors === */
+
+new FileSystemError{} inherit Error
+new InvalidPathError{} inherit FileSystemError
+new FileNotFoundError{} inherit FileSystemError
+new FileExistsError{} inherit FileSystemError
+new NotDirError{} inherit FileSystemError
+new DirectoryNotEmptyError{} inherit FileSystemError
+new PermissionDeniedError{} inherit FileSystemError
+new FileOperationError{} inherit FileSystemError
+
+includeC ~~~
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <errno.h>
+#include <time.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <direct.h>
+#include <process.h>
+#define WSK_MKDIR(p) _mkdir(p)
+#define WSK_IS_DIR(st) (((st).st_mode & _S_IFDIR) != 0)
+#define WSK_SEP '\\'
+#else
+#include <unistd.h>
+#include <dirent.h>
+#define WSK_MKDIR(p) mkdir(p, 0755)
+#define WSK_IS_DIR(st) S_ISDIR((st).st_mode)
+#define WSK_SEP '/'
+#endif
+
+static void __wsk__fs_fail(const char* type, const char* msg, int line) {
+    WskError* e = (WskError*)malloc(sizeof(WskError));
+    e->__type = type;
+    e->msg = wsk_string_new(msg);
+    wsk_throw(e, "<builtin:std/files>", line, 5);
+}
+
+static void __wsk__fs_null(int line) {
+    __wsk__fs_fail("Error.FileSystemError.InvalidPathError[*]",
+                   "Path cannot be null.", line);
+}
+
+static void __wsk__fs_errno(const char* path, int line) {
+    char buf[768];
+    switch (errno) {
+    case ENOENT:
+        snprintf(buf, sizeof(buf), "File not found: %s", path);
+        __wsk__fs_fail("Error.FileSystemError.FileNotFoundError[*]", buf, line);
+        break;
+    case EACCES:
+        snprintf(buf, sizeof(buf), "Permission denied: %s", path);
+        __wsk__fs_fail("Error.FileSystemError.PermissionDeniedError[*]", buf, line);
+        break;
+    case EEXIST:
+        snprintf(buf, sizeof(buf), "Already exists: %s", path);
+        __wsk__fs_fail("Error.FileSystemError.FileExistsError[*]", buf, line);
+        break;
+    case ENOTEMPTY:
+        snprintf(buf, sizeof(buf), "Directory is not empty: %s", path);
+        __wsk__fs_fail("Error.FileSystemError.DirectoryNotEmptyError[*]", buf, line);
+        break;
+    case ENOTDIR:
+        snprintf(buf, sizeof(buf), "Not a directory: %s", path);
+        __wsk__fs_fail("Error.FileSystemError.NotDirError[*]", buf, line);
+        break;
+    default:
+        snprintf(buf, sizeof(buf), "I/O error (errno %d): %s", errno, path);
+        __wsk__fs_fail("Error.FileSystemError.FileOperationError[*]", buf, line);
+        break;
+    }
+}
+
+static wsk_array* __wsk__fs_read_bytes(const char* path, int line) {
+    FILE* f = fopen(path, "rb");
+    if (!f) __wsk__fs_errno(path, line);
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    wsk_array* a = wsk_array_new(sizeof(wsk_char), 7);
+    if (size > 0) {
+        a->data = malloc((size_t)size);
+        a->capacity = (int)size;
+        a->length = (int)fread(a->data, 1, (size_t)size, f);
+    }
+    fclose(f);
+    return a;
+}
+
+static void __wsk__fs_copy_file(const char* src, const char* dst, int line) {
+    FILE* in = fopen(src, "rb");
+    if (!in) __wsk__fs_errno(src, line);
+    FILE* out = fopen(dst, "wb");
+    if (!out) {
+        fclose(in);
+        __wsk__fs_errno(dst, line);
+    }
+    char buf[8192];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+        fwrite(buf, 1, n, out);
+    }
+    fclose(in);
+    fclose(out);
+}
+
+static unsigned int __wsk__fs_rng(void) {
+    static unsigned int seed = 0;
+    if (seed == 0) {
+        seed = (unsigned int)time(NULL) * 2654435761u;
+#ifdef _WIN32
+        seed ^= (unsigned int)GetCurrentProcessId();
+#else
+        seed ^= (unsigned int)getpid();
+#endif
+    }
+    seed = seed * 1103515245u + 12345u;
+    return (seed >> 16) & 0x7fffffffu;
+}
+~~~
+
+/* ============================================================
+   Read
+   ============================================================ */
+
+arr[char] read(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(112);
+    return wsk_arr_new(__wsk__fs_read_bytes(path.value, 113));
+  ~~~
+	return null
+}
+
+string readText(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(121);
+    wsk_array* bytes = __wsk__fs_read_bytes(path.value, 122);
+    if (bytes->length == 0) {
+        wsk_array_deep_free(bytes);
+        return wsk_string_new("");
+    }
+    char* buf = malloc((size_t)bytes->length + 1);
+    memcpy(buf, bytes->data, (size_t)bytes->length);
+    buf[bytes->length] = '\0';
+    wsk_array_deep_free(bytes);
+    return wsk_string_new_take(buf);
+  ~~~
+	return ""
+}
+
+arr[string] readLines(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(140);
+    FILE* f = fopen(path.value, "rb");
+    if (!f) __wsk__fs_errno(path.value, 142);
+    wsk_array* out = wsk_array_new(sizeof(wsk_string), 1);
+    char chunk[1024];
+    char* line = NULL;
+    size_t len = 0, cap = 0;
+    while (fgets(chunk, sizeof(chunk), f)) {
+        size_t n = strlen(chunk);
+        int nl = (n > 0 && chunk[n - 1] == '\n');
+        if (len + n + 1 > cap) {
+            cap = (cap == 0 ? 256 : cap * 2);
+            while (cap < len + n + 1) cap *= 2;
+            line = realloc(line, cap);
+        }
+        memcpy(line + len, chunk, n);
+        len += n;
+        line[len] = '\0';
+        if (nl) {
+            while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r')) line[--len] = '\0';
+            wsk_string s = wsk_string_new(line);
+            wsk_array_push_string(out, s);
+            free(s.value);
+            free(line);
+            line = NULL; len = 0; cap = 0;
+        }
+    }
+    if (len > 0) {
+        wsk_string s = wsk_string_new(line);
+        wsk_array_push_string(out, s);
+        free(s.value);
+        free(line);
+    }
+    fclose(f);
+    return wsk_arr_new(out);
+  ~~~
+	return null
+}
+
+string readLine(string path, int lineNum) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(181);
+    if (lineNum.__is_null || lineNum.value < 1) {
+        __wsk__fs_fail("Error.FileSystemError.InvalidPathError[*]",
+                       "Line number must be >= 1.", 184);
+    }
+    FILE* f = fopen(path.value, "rb");
+    if (!f) __wsk__fs_errno(path.value, 187);
+    char chunk[1024];
+    int current = 1, found = 0;
+    char* result = NULL;
+    size_t len = 0, cap = 0;
+    while (fgets(chunk, sizeof(chunk), f)) {
+        size_t n = strlen(chunk);
+        int nl = (n > 0 && chunk[n - 1] == '\n');
+        if (current == lineNum.value) {
+            if (len + n + 1 > cap) {
+                cap = (cap == 0 ? 256 : cap * 2);
+                while (cap < len + n + 1) cap *= 2;
+                result = realloc(result, cap);
+            }
+            memcpy(result + len, chunk, n);
+            len += n;
+            result[len] = '\0';
+            found = 1;
+            if (nl) break;
+        } else if (nl) {
+            current++;
+        }
+    }
+    fclose(f);
+    if (!found) {
+        free(result);
+        char buf[128];
+        snprintf(buf, sizeof(buf), "Line %d not found.", lineNum.value);
+        __wsk__fs_fail("Error.FileSystemError.FileOperationError[*]", buf, 217);
+    }
+    while (len > 0 && (result[len-1] == '\n' || result[len-1] == '\r')) result[--len] = '\0';
+    return wsk_string_new_take(result);
+  ~~~
+	return ""
+}
+
+/* ============================================================
+   Write
+   ============================================================ */
+
+void write(string path, arr[char] data, bool append = false) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL || data.__is_null || !data.value) {
+        __wsk__fs_null(233);
+    }
+    FILE* f = fopen(path.value, append.value ? "ab" : "wb");
+    if (!f) __wsk__fs_errno(path.value, 236);
+    if (data.value->length > 0) {
+        fwrite(data.value->data, 1, (size_t)data.value->length, f);
+    }
+    fclose(f);
+  ~~~
+}
+
+void writeText(string path, string data, bool append = false) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL || data.__is_null || data.value == NULL) {
+        __wsk__fs_null(248);
+    }
+    FILE* f = fopen(path.value, append.value ? "ab" : "wb");
+    if (!f) __wsk__fs_errno(path.value, 251);
+    fwrite(data.value, 1, strlen(data.value), f);
+    fclose(f);
+  ~~~
+}
+
+void writeLines(string path, arr[string] lines, bool append = false) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL || lines.__is_null || !lines.value) {
+        __wsk__fs_null(261);
+    }
+    FILE* f = fopen(path.value, append.value ? "ab" : "wb");
+    if (!f) __wsk__fs_errno(path.value, 264);
+    wsk_array* a = lines.value;
+    for (int i = 0; i < a->length; i++) {
+        wsk_string s = *(wsk_string*)wsk_array_get(a, i);
+        if (!s.__is_null && s.value != NULL) {
+            fwrite(s.value, 1, strlen(s.value), f);
+        }
+        fwrite("\n", 1, 1, f);
+    }
+    fclose(f);
+  ~~~
+}
+
+void writeLine(string path, int lineNum, string text) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL || text.__is_null || text.value == NULL) {
+        __wsk__fs_null(282);
+    }
+    if (lineNum.__is_null || lineNum.value < 1) {
+        __wsk__fs_fail("Error.FileSystemError.InvalidPathError[*]",
+                       "Line number must be >= 1.", 286);
+    }
+    FILE* f = fopen(path.value, "rb");
+    if (!f) __wsk__fs_errno(path.value, 289);
+    char** lines = NULL;
+    int count = 0, cap = 0;
+    char chunk[1024];
+    char* cur = NULL;
+    size_t cur_len = 0, cur_cap = 0;
+    while (fgets(chunk, sizeof(chunk), f)) {
+        size_t n = strlen(chunk);
+        int nl = (n > 0 && chunk[n - 1] == '\n');
+        if (cur_len + n + 1 > cur_cap) {
+            cur_cap = (cur_cap == 0 ? 256 : cur_cap * 2);
+            while (cur_cap < cur_len + n + 1) cur_cap *= 2;
+            cur = realloc(cur, cur_cap);
+        }
+        memcpy(cur + cur_len, chunk, n);
+        cur_len += n;
+        cur[cur_len] = '\0';
+        if (nl) {
+            if (count >= cap) {
+                cap = (cap == 0 ? 16 : cap * 2);
+                lines = realloc(lines, (size_t)cap * sizeof(char*));
+            }
+            lines[count++] = cur;
+            cur = NULL;
+            cur_len = 0;
+            cur_cap = 0;
+        }
+    }
+    if (cur_len > 0) {
+        if (count >= cap) {
+            cap = (cap == 0 ? 16 : cap * 2);
+            lines = realloc(lines, (size_t)cap * sizeof(char*));
+        }
+        lines[count++] = cur;
+    } else {
+        free(cur);
+    }
+    fclose(f);
+    if (lineNum.value <= count) {
+        free(lines[lineNum.value - 1]);
+        char* nl_line = malloc(strlen(text.value) + 2);
+        sprintf(nl_line, "%s\n", text.value);
+        lines[lineNum.value - 1] = nl_line;
+    } else if (lineNum.value == count + 1) {
+        lines = realloc(lines, (size_t)(count + 1) * sizeof(char*));
+        char* nl_line = malloc(strlen(text.value) + 2);
+        sprintf(nl_line, "%s\n", text.value);
+        lines[count++] = nl_line;
+    } else {
+        for (int i = 0; i < count; i++) free(lines[i]);
+        free(lines);
+        char buf[128];
+        snprintf(buf, sizeof(buf), "Line number %d out of range (file has %d lines).",
+                 lineNum.value, count);
+        __wsk__fs_fail("Error.FileSystemError.FileOperationError[*]", buf, 345);
+    }
+    f = fopen(path.value, "wb");
+    if (!f) {
+        for (int i = 0; i < count; i++) free(lines[i]);
+        free(lines);
+        __wsk__fs_errno(path.value, 351);
+    }
+    for (int i = 0; i < count; i++) {
+        fputs(lines[i], f);
+        free(lines[i]);
+    }
+    free(lines);
+    fclose(f);
+  ~~~
+}
+
+/* ============================================================
+   Create
+   ============================================================ */
+
+void mkfile(string path, string content = "") {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(368);
+    FILE* f = fopen(path.value, "wb");
+    if (!f) __wsk__fs_errno(path.value, 370);
+    if (!content.__is_null && content.value != NULL && content.value[0] != '\0') {
+        fwrite(content.value, 1, strlen(content.value), f);
+    }
+    fclose(f);
+  ~~~
+}
+
+void touch(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(382);
+    FILE* f = fopen(path.value, "ab");
+    if (!f) __wsk__fs_errno(path.value, 384);
+    fclose(f);
+  ~~~
+}
+
+/* ============================================================
+   Info
+   ============================================================ */
+
+bool exists(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL || path.value[0] == '\0') return wsk_bool_new(0);
+    struct stat st;
+    return wsk_bool_new(stat(path.value, &st) == 0);
+  ~~~
+	return false
+}
+
+bool isFile(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL || path.value[0] == '\0') return wsk_bool_new(0);
+    struct stat st;
+    if (stat(path.value, &st) != 0) return wsk_bool_new(0);
+    return wsk_bool_new(!WSK_IS_DIR(st));
+  ~~~
+	return false
+}
+
+bool isDir(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL || path.value[0] == '\0') return wsk_bool_new(0);
+    struct stat st;
+    if (stat(path.value, &st) != 0) return wsk_bool_new(0);
+    return wsk_bool_new(WSK_IS_DIR(st));
+  ~~~
+	return false
+}
+
+bool isReadable(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) return wsk_bool_new(0);
+    FILE* f = fopen(path.value, "rb");
+    if (!f) return wsk_bool_new(0);
+    fclose(f);
+    return wsk_bool_new(1);
+  ~~~
+	return false
+}
+
+bool isWriteable(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) return wsk_bool_new(0);
+    FILE* f = fopen(path.value, "ab");
+    if (!f) return wsk_bool_new(0);
+    fclose(f);
+    return wsk_bool_new(1);
+  ~~~
+	return false
+}
+
+long getFileSize(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(438);
+    struct stat st;
+    if (stat(path.value, &st) != 0) __wsk__fs_errno(path.value, 440);
+    return wsk_long_new((int64_t)st.st_size);
+  ~~~
+	return 0L
+}
+
+bool isAbsolute(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL || path.value[0] == '\0') return wsk_bool_new(0);
+#ifdef _WIN32
+    const char* p = path.value;
+    if ((p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\')) return wsk_bool_new(1);
+    if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z'))
+        && p[1] == ':' && (p[2] == '/' || p[2] == '\\' || p[2] == '\0'))
+        return wsk_bool_new(1);
+    return wsk_bool_new(0);
+#else
+    return wsk_bool_new(path.value[0] == '/');
+#endif
+  ~~~
+	return false
+}
+
+/* ============================================================
+   Directories
+   ============================================================ */
+
+void mkdir(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(476);
+    if (WSK_MKDIR(path.value) != 0 && errno != EEXIST) {
+        __wsk__fs_errno(path.value, 478);
+    }
+  ~~~
+}
+
+void mkpath(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(486);
+    char buf[4096];
+    snprintf(buf, sizeof(buf), "%s", path.value);
+    size_t len = strlen(buf);
+    for (size_t i = 1; i < len; i++) {
+        if (buf[i] != '/' && buf[i] != '\\') continue;
+#ifdef _WIN32
+        if (i == 2 && buf[1] == ':') continue;
+#endif
+        buf[i] = '\0';
+        if (WSK_MKDIR(buf) != 0 && errno != EEXIST) __wsk__fs_errno(buf, 496);
+        buf[i] = (char)WSK_SEP;
+    }
+    if (len > 0 && WSK_MKDIR(buf) != 0 && errno != EEXIST) {
+        __wsk__fs_errno(buf, 500);
+    }
+  ~~~
+}
+
+arr[string] listDir(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(508);
+    struct stat st;
+    if (stat(path.value, &st) != 0) __wsk__fs_errno(path.value, 510);
+    if (!WSK_IS_DIR(st)) {
+        char buf[640];
+        snprintf(buf, sizeof(buf), "Not a directory: %s", path.value);
+        __wsk__fs_fail("Error.FileSystemError.NotDirError[*]", buf, 514);
+    }
+    wsk_array* out = wsk_array_new(sizeof(wsk_string), 1);
+#ifdef _WIN32
+    char pattern[4096];
+    snprintf(pattern, sizeof(pattern), "%s\\*", path.value);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return wsk_arr_new(out);
+    do {
+        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+        wsk_string s = wsk_string_new(fd.cFileName);
+        wsk_array_push_string(out, s);
+        free(s.value);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR* d = opendir(path.value);
+    if (!d) __wsk__fs_errno(path.value, 533);
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        wsk_string s = wsk_string_new(e->d_name);
+        wsk_array_push_string(out, s);
+        free(s.value);
+    }
+    closedir(d);
+#endif
+    return wsk_arr_new(out);
+  ~~~
+	return null
+}
+
+arr[string] walk(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(552);
+    wsk_array* out = wsk_array_new(sizeof(wsk_string), 1);
+    char** stack = NULL;
+    int top = 0, cap = 0;
+#define WSK_WALK_PUSH(p) do { \
+    if (top >= cap) { cap = cap ? cap * 2 : 16; stack = (char**)realloc(stack, (size_t)cap * sizeof(char*)); } \
+    stack[top++] = strdup(p); \
+} while (0)
+    WSK_WALK_PUSH(path.value);
+    while (top > 0) {
+        char* cur = stack[--top];
+        wsk_string s = wsk_string_new(cur);
+        wsk_array_push_string(out, s);
+        free(s.value);
+        struct stat st;
+        if (stat(cur, &st) == 0 && WSK_IS_DIR(st)) {
+#ifdef _WIN32
+            char pattern[4096];
+            snprintf(pattern, sizeof(pattern), "%s\\*", cur);
+            WIN32_FIND_DATAA fd;
+            HANDLE h = FindFirstFileA(pattern, &fd);
+            if (h != INVALID_HANDLE_VALUE) {
+                do {
+                    if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+                    char child[4096];
+                    snprintf(child, sizeof(child), "%s\\%s", cur, fd.cFileName);
+                    WSK_WALK_PUSH(child);
+                } while (FindNextFileA(h, &fd));
+                FindClose(h);
+            }
+#else
+            DIR* d = opendir(cur);
+            if (d) {
+                struct dirent* e;
+                while ((e = readdir(d)) != NULL) {
+                    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+                    char child[4096];
+                    snprintf(child, sizeof(child), "%s/%s", cur, e->d_name);
+                    WSK_WALK_PUSH(child);
+                }
+                closedir(d);
+            }
+#endif
+        }
+        free(cur);
+    }
+    free(stack);
+#undef WSK_WALK_PUSH
+    return wsk_arr_new(out);
+  ~~~
+	return null
+}
+
+void removeDir(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(608);
+    struct stat st;
+    if (stat(path.value, &st) != 0) __wsk__fs_errno(path.value, 610);
+    if (!WSK_IS_DIR(st)) {
+        char buf[640];
+        snprintf(buf, sizeof(buf), "Not a directory: %s", path.value);
+        __wsk__fs_fail("Error.FileSystemError.NotDirError[*]", buf, 614);
+    }
+#ifdef _WIN32
+    if (_rmdir(path.value) != 0) __wsk__fs_errno(path.value, 617);
+#else
+    if (rmdir(path.value) != 0) __wsk__fs_errno(path.value, 619);
+#endif
+  ~~~
+}
+
+void removeDirRecursive(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(628);
+    struct stat st;
+    if (stat(path.value, &st) != 0) __wsk__fs_errno(path.value, 630);
+    if (!WSK_IS_DIR(st)) {
+        char buf[640];
+        snprintf(buf, sizeof(buf), "Not a directory: %s", path.value);
+        __wsk__fs_fail("Error.FileSystemError.NotDirError[*]", buf, 634);
+    }
+    char** dirs = NULL; int dtop = 0, dcap = 0;
+    char** files = NULL; int ftop = 0, fcap = 0;
+#define WSK_RDR_DIR(p) do { \
+    if (dtop >= dcap) { dcap = dcap ? dcap * 2 : 16; dirs = (char**)realloc(dirs, (size_t)dcap * sizeof(char*)); } \
+    dirs[dtop++] = strdup(p); \
+} while (0)
+#define WSK_RDR_FILE(p) do { \
+    if (ftop >= fcap) { fcap = fcap ? fcap * 2 : 16; files = (char**)realloc(files, (size_t)fcap * sizeof(char*)); } \
+    files[ftop++] = strdup(p); \
+} while (0)
+    WSK_RDR_DIR(path.value);
+    for (int i = 0; i < dtop; i++) {
+        const char* cur = dirs[i];
+#ifdef _WIN32
+        char pattern[4096];
+        snprintf(pattern, sizeof(pattern), "%s\\*", cur);
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA(pattern, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+                char child[4096];
+                snprintf(child, sizeof(child), "%s\\%s", cur, fd.cFileName);
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) WSK_RDR_DIR(child);
+                else WSK_RDR_FILE(child);
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+#else
+        DIR* d = opendir(cur);
+        if (d) {
+            struct dirent* e;
+            while ((e = readdir(d)) != NULL) {
+                if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+                char child[4096];
+                snprintf(child, sizeof(child), "%s/%s", cur, e->d_name);
+                struct stat cs;
+                if (stat(child, &cs) == 0 && WSK_IS_DIR(cs)) WSK_RDR_DIR(child);
+                else WSK_RDR_FILE(child);
+            }
+            closedir(d);
+        }
+#endif
+    }
+    for (int i = 0; i < ftop; i++) {
+        if (remove(files[i]) != 0) {
+            int saved = errno;
+            char* bad = strdup(files[i]);
+            errno = saved;
+            for (int j = i; j < ftop; j++) free(files[j]);
+            free(files);
+            for (int j = 0; j < dtop; j++) free(dirs[j]);
+            free(dirs);
+            __wsk__fs_errno(bad, 688);
+        }
+        free(files[i]);
+    }
+    free(files);
+    for (int i = dtop - 1; i >= 0; i--) {
+#ifdef _WIN32
+        int rc = _rmdir(dirs[i]);
+#else
+        int rc = rmdir(dirs[i]);
+#endif
+        if (rc != 0) {
+            int saved = errno;
+            char* bad = strdup(dirs[i]);
+            errno = saved;
+            for (int j = 0; j <= i; j++) free(dirs[j]);
+            free(dirs);
+            __wsk__fs_errno(bad, 705);
+        }
+        free(dirs[i]);
+    }
+    free(dirs);
+#undef WSK_RDR_DIR
+#undef WSK_RDR_FILE
+  ~~~
+}
+
+/* ============================================================
+   Files
+   ============================================================ */
+
+void delete(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(721);
+    if (remove(path.value) != 0) __wsk__fs_errno(path.value, 722);
+  ~~~
+}
+
+void rename(string src, string dest) {
+  includeC ~~~
+    if (src.__is_null || src.value == NULL || dest.__is_null || dest.value == NULL) {
+        __wsk__fs_null(730);
+    }
+    struct stat st;
+    if (stat(dest.value, &st) == 0) {
+        char buf[640];
+        snprintf(buf, sizeof(buf), "Already exists: %s", dest.value);
+        __wsk__fs_fail("Error.FileSystemError.FileExistsError[*]", buf, 736);
+    }
+    if (rename(src.value, dest.value) != 0) __wsk__fs_errno(src.value, 738);
+  ~~~
+}
+
+void copy(string src, string dest) {
+  includeC ~~~
+    if (src.__is_null || src.value == NULL || dest.__is_null || dest.value == NULL) {
+        __wsk__fs_null(745);
+    }
+    char target[4096];
+    struct stat st;
+    if (stat(dest.value, &st) == 0 && WSK_IS_DIR(st)) {
+        const char* name = strrchr(src.value, '/');
+        const char* bs = strrchr(src.value, '\\');
+        if (bs > name) name = bs;
+        name = name ? name + 1 : src.value;
+        snprintf(target, sizeof(target), "%s%c%s", dest.value, (int)WSK_SEP, name);
+    } else {
+        snprintf(target, sizeof(target), "%s", dest.value);
+    }
+    __wsk__fs_copy_file(src.value, target, 758);
+  ~~~
+}
+
+void move(string src, string dest) {
+  includeC ~~~
+    if (src.__is_null || src.value == NULL || dest.__is_null || dest.value == NULL) {
+        __wsk__fs_null(766);
+    }
+    char target[4096];
+    struct stat st;
+    if (stat(dest.value, &st) == 0 && WSK_IS_DIR(st)) {
+        const char* name = strrchr(src.value, '/');
+        const char* bs = strrchr(src.value, '\\');
+        if (bs > name) name = bs;
+        name = name ? name + 1 : src.value;
+        snprintf(target, sizeof(target), "%s%c%s", dest.value, (int)WSK_SEP, name);
+    } else {
+        snprintf(target, sizeof(target), "%s", dest.value);
+    }
+    if (rename(src.value, target) != 0) {
+        if (errno != EXDEV) __wsk__fs_errno(src.value, 779);
+        __wsk__fs_copy_file(src.value, target, 780);
+        if (remove(src.value) != 0) __wsk__fs_errno(src.value, 781);
+    }
+  ~~~
+}
+
+void truncate(string path, long size) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) __wsk__fs_null(787);
+    if (size.__is_null || size.value < 0) {
+        __wsk__fs_fail("Error.FileSystemError.InvalidPathError[*]",
+                       "Size cannot be null or negative.", 790);
+    }
+#ifdef _WIN32
+    HANDLE h = CreateFileA(path.value, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) __wsk__fs_errno(path.value, 795);
+    LARGE_INTEGER li; li.QuadPart = size.value;
+    BOOL ok = SetFilePointerEx(h, li, NULL, FILE_BEGIN) && SetEndOfFile(h);
+    CloseHandle(h);
+    if (!ok) {
+        __wsk__fs_fail("Error.FileSystemError.FileOperationError[*]",
+                       "Failed to truncate file.", 802);
+    }
+#else
+    if (truncate(path.value, (off_t)size.value) != 0) __wsk__fs_errno(path.value, 805);
+#endif
+  ~~~
+}
+
+/* ============================================================
+   Path utilities
+   ============================================================ */
+
+string basename(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) return wsk_string_new("");
+    const char* last = NULL;
+    for (const char* c = path.value; *c; c++) {
+        if (*c == '/' || *c == '\\') last = c + 1;
+    }
+    return wsk_string_new(last ? last : path.value);
+  ~~~
+	return ""
+}
+
+string dirname(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) return wsk_string_new("");
+    const char* last = NULL;
+    for (const char* c = path.value; *c; c++) {
+        if (*c == '/' || *c == '\\') last = c;
+    }
+    if (!last) return wsk_string_new(".");
+    if (last == path.value) return wsk_string_new("/");
+    size_t n = (size_t)(last - path.value);
+    char* b = malloc(n + 1);
+    memcpy(b, path.value, n);
+    b[n] = '\0';
+    return wsk_string_new_take(b);
+  ~~~
+	return ""
+}
+
+string extname(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) return wsk_string_new("");
+    const char* base = path.value;
+    for (const char* c = path.value; *c; c++) {
+        if (*c == '/' || *c == '\\') base = c + 1;
+    }
+    const char* dot = NULL;
+    for (const char* c = base; *c; c++) {
+        if (*c == '.') dot = c;
+    }
+    if (!dot || dot == base) return wsk_string_new("");
+    return wsk_string_new(dot);
+  ~~~
+	return ""
+}
+
+string joinPath(...segments) {
+  includeC ~~~
+    if (segments.__is_null || !segments.value || segments.value->length == 0) {
+        return wsk_string_new("");
+    }
+    #ifdef _WIN32
+        char sep = '\\';
+    #else
+        char sep = '/';
+    #endif
+    wsk_array* a = segments.value;
+
+    /* Проверяем, является ли ПОСЛЕДНИЙ сегмент пустой строкой */
+    int last_is_empty = 0;
+    if (a->length > 0) {
+        wsk_any last_v = *(wsk_any*)wsk_array_get(a, a->length - 1);
+        if (last_v.type != 6) { // 6 = void/null
+            wsk_string last_s = any_to_string(last_v);
+            if (!last_s.__is_null && last_s.value != NULL && last_s.value[0] == '\0') {
+                last_is_empty = 1;
+            }
+            free(last_s.value);
+        }
+    }
+
+    /* Первый проход — считаем суммарную длину. */
+    size_t total = 0;
+    for (int i = 0; i < a->length; i++) {
+        wsk_any v = *(wsk_any*)wsk_array_get(a, i);
+        if (v.type == 6) continue;
+        wsk_string s = any_to_string(v);
+        if (!s.__is_null && s.value != NULL) total += strlen(s.value);
+        free(s.value);
+    }
+    /* +2 на каждый сегмент (сепаратор + возможный нуль), +1 на финальный \0, +1 если последний пустой */
+    total += (size_t)a->length * 2 + 1 + (last_is_empty ? 1 : 0);
+
+    char* buf = malloc(total + 1);
+    size_t w = 0;
+
+    for (int i = 0; i < a->length; i++) {
+        wsk_any v = *(wsk_any*)wsk_array_get(a, i);
+        if (v.type == 6) continue;
+
+        wsk_string s = any_to_string(v);
+        if (s.__is_null || s.value == NULL) {
+            free(s.value);
+            continue;
+        }
+
+        const char* p = s.value;
+        size_t n = strlen(p);
+
+        /* Убираем ведущие слеши, если буфер уже не пуст. */
+        if (w > 0) {
+            while (*p == '/' || *p == '\\') p++;
+            n = strlen(p); // пересчитываем длину после сдвига
+
+            /* Если буфер не оканчивается разделителем и есть что добавлять — добавляем сепаратор */
+            char last = buf[w - 1];
+            if (last != '/' && last != '\\' && n > 0) {
+                buf[w++] = sep;
+            }
+        }
+
+        memcpy(buf + w, p, n);
+        w += n;
+        free(s.value);
+    }
+
+    /* Если последний сегмент был пустым, принудительно добавляем разделитель в конец (если его там ещё нет) */
+    if (last_is_empty) {
+        if (w > 0) {
+            char last = buf[w - 1];
+            if (last != '/' && last != '\\') {
+                buf[w++] = sep;
+            }
+        } else {
+            /* Крайний случай: joinPath("") -> "/" или "\" */
+            buf[w++] = sep;
+        }
+    }
+
+    buf[w] = '\0';
+    return wsk_string_new_take(buf);
+  ~~~
+	return ""
+}
+
+arr[string] splitPath(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) {
+        return wsk_arr_new(wsk_array_new(sizeof(wsk_string), 1));
+    }
+    wsk_array* out = wsk_array_new(sizeof(wsk_string), 1);
+    const char* p = path.value;
+#ifdef _WIN32
+    if ((p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\')) {
+        wsk_string s = wsk_string_new("\\");
+        wsk_array_push_string(out, s); free(s.value);
+        p += 2;
+    } else if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z'))
+               && p[1] == ':') {
+        char drive[3] = { p[0], ':', '\0' };
+        wsk_string s = wsk_string_new(drive);
+        wsk_array_push_string(out, s); free(s.value);
+        p += 2;
+        if (*p == '/' || *p == '\\') p++;
+    } else if (p[0] == '/' || p[0] == '\\') {
+        wsk_string s = wsk_string_new("\\");
+        wsk_array_push_string(out, s); free(s.value);
+        p++;
+    }
+#else
+    if (*p == '/') {
+        wsk_string s = wsk_string_new("/");
+        wsk_array_push_string(out, s); free(s.value);
+        p++;
+    }
+#endif
+    char seg[4096];
+    size_t n = 0;
+    while (*p) {
+        if (*p == '/' || *p == '\\') {
+            if (n > 0) {
+                seg[n] = '\0';
+                wsk_string s = wsk_string_new(seg);
+                wsk_array_push_string(out, s); free(s.value);
+                n = 0;
+            }
+            p++;
+            continue;
+        }
+        if (n + 1 < sizeof(seg)) seg[n++] = *p;
+        p++;
+    }
+    if (n > 0) {
+        seg[n] = '\0';
+        wsk_string s = wsk_string_new(seg);
+        wsk_array_push_string(out, s); free(s.value);
+    }
+    return wsk_arr_new(out);
+  ~~~
+	return null
+}
+
+string normalize(string path) {
+  includeC ~~~
+    if (path.__is_null || path.value == NULL) return wsk_string_new("");
+
+    int absolute = 0;
+    const char* p = path.value;
+    char prefix[8] = "";
+    size_t plen = 0;
+#ifdef _WIN32
+    if ((p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\')) {
+        absolute = 1; prefix[0] = '\\'; plen = 1; p += 2;
+    } else if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z'))
+               && p[1] == ':') {
+        prefix[0] = p[0]; prefix[1] = ':'; plen = 2; p += 2;
+        if (*p == '/' || *p == '\\') { absolute = 1; p++; }
+    } else if (p[0] == '/' || p[0] == '\\') {
+        absolute = 1; p++;
+    }
+#else
+    if (*p == '/') { absolute = 1; p++; }
+#endif
+
+    char** parts = NULL;
+    int n = 0, pcap = 0;
+    char seg[4096];
+    size_t sn = 0;
+    while (1) {
+        if (*p == '/' || *p == '\\' || *p == '\0') {
+            if (sn > 0) {
+                seg[sn] = '\0';
+                if (strcmp(seg, ".") == 0) {
+                    /* skip */
+                } else if (strcmp(seg, "..") == 0) {
+                    if (n > 0 && strcmp(parts[n - 1], "..") != 0) {
+                        free(parts[--n]);
+                    } else if (!absolute) {
+                        if (n >= pcap) { pcap = pcap ? pcap * 2 : 8; parts = (char**)realloc(parts, (size_t)pcap * sizeof(char*)); }
+                        parts[n++] = strdup("..");
+                    }
+                } else {
+                    if (n >= pcap) { pcap = pcap ? pcap * 2 : 8; parts = (char**)realloc(parts, (size_t)pcap * sizeof(char*)); }
+                    parts[n++] = strdup(seg);
+                }
+                sn = 0;
+            }
+            if (*p == '\0') break;
+            p++;
+            continue;
+        }
+        if (sn + 1 < sizeof(seg)) seg[sn++] = *p;
+        p++;
+    }
+
+    size_t total = plen + 1;
+    for (int i = 0; i < n; i++) total += strlen(parts[i]) + 1;
+    char* out = (char*)malloc(total);
+    size_t w = 0;
+    if (plen > 0) { memcpy(out, prefix, plen); w += plen; }
+    for (int i = 0; i < n; i++) {
+        if (i > 0 || absolute) out[w++] = (char)WSK_SEP;
+        size_t L = strlen(parts[i]);
+        memcpy(out + w, parts[i], L);
+        w += L;
+        free(parts[i]);
+    }
+    if (w == 0) {
+        out[w++] = '.';
+    }
+    out[w] = '\0';
+    free(parts);
+    return wsk_string_new_take(out);
+  ~~~
+	return ""
+}
+
+/* ============================================================
+   Temp
+   ============================================================ */
+
+string tempFile(string prefix = "") {
+  includeC ~~~
+    char dir[4096];
+#ifdef _WIN32
+    DWORD n = GetTempPathA((DWORD)sizeof(dir), dir);
+    if (n == 0 || n >= sizeof(dir)) snprintf(dir, sizeof(dir), ".");
+#else
+    const char* t = getenv("TMPDIR");
+    snprintf(dir, sizeof(dir), "%s", (t != NULL && *t != '\0') ? t : "/tmp");
+#endif
+    const char* pfx = (prefix.__is_null || prefix.value == NULL || prefix.value[0] == '\0')
+                          ? "wsk_" : prefix.value;
+    char name[4600];
+    for (int attempt = 0; attempt < 64; attempt++) {
+        (void)attempt;
+        snprintf(name, sizeof(name), "%s%c%.64s%08x.tmp",
+                 dir, (int)WSK_SEP, pfx, __wsk__fs_rng());
+        struct stat st;
+        if (stat(name, &st) != 0) {
+            FILE* f = fopen(name, "wb");
+            if (f) { fclose(f); return wsk_string_new(name); }
+        }
+    }
+    __wsk__fs_fail("Error.FileSystemError.FileOperationError[*]",
+                   "Failed to create temporary file.", 935);
+    return wsk_string_new("");
+  ~~~
+	return ""
+}
+
+string tempDir(string prefix = "") {
+  includeC ~~~
+    char dir[4096];
+#ifdef _WIN32
+    DWORD n = GetTempPathA((DWORD)sizeof(dir), dir);
+    if (n == 0 || n >= sizeof(dir)) snprintf(dir, sizeof(dir), ".");
+#else
+    const char* t = getenv("TMPDIR");
+    snprintf(dir, sizeof(dir), "%s", (t != NULL && *t != '\0') ? t : "/tmp");
+#endif
+    const char* pfx = (prefix.__is_null || prefix.value == NULL || prefix.value[0] == '\0')
+                          ? "wsk_" : prefix.value;
+    char name[4600];
+    for (int attempt = 0; attempt < 64; attempt++) {
+        (void)attempt;
+        snprintf(name, sizeof(name), "%s%c%.64s%08x",
+                 dir, (int)WSK_SEP, pfx, __wsk__fs_rng());
+        struct stat st;
+        if (stat(name, &st) != 0) {
+            if (WSK_MKDIR(name) == 0) return wsk_string_new(name);
+            if (errno != EEXIST) __wsk__fs_errno(name, 961);
+        }
+    }
+    __wsk__fs_fail("Error.FileSystemError.FileOperationError[*]",
+                   "Failed to create temporary directory.", 965);
+    return wsk_string_new("");
+  ~~~
+	return ""
+}
