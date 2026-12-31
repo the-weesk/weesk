@@ -131,10 +131,8 @@ func (pw *progressWriter) Stop() {
 
 func (pw *progressWriter) renderLoop() {
 	defer close(pw.doneChan)
-
 	ticker := time.NewTicker(spinnerInterval)
 	defer ticker.Stop()
-
 	frame := 0
 	for {
 		select {
@@ -163,37 +161,30 @@ func (pw *progressWriter) renderWithSpinner(percent int, spinner string) {
 	if percent < 0 {
 		percent = 0
 	}
-
 	filled := percent * pw.barWidth / 100
 	bar := strings.Repeat("|", filled) + strings.Repeat(".", pw.barWidth-filled)
-
 	fmt.Printf("\r%s [%s] %d%%", spinner, bar, percent)
 }
 
 // downloadWithProgress — скачивает URL в dst с прогресс-баром.
 func downloadWithProgress(url, dst string) error {
 	client := &http.Client{Timeout: 60 * time.Second}
-
 	resp, err := client.Get(url)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-
 	out, err := os.Create(dst)
 	if err != nil {
 		return err
 	}
 	defer out.Close()
-
 	pw := newProgressWriter(resp.ContentLength)
 	pw.Start()
 	defer pw.Stop()
-
 	_, err = io.Copy(out, io.TeeReader(resp.Body, pw))
 	return err
 }
@@ -291,7 +282,6 @@ func InitLang(args []string, v string) {
 			fmt.Println("Usage: weesk --explain <error-code>")
 			fmt.Println("Example: weesk --explain Err+1043")
 		}
-
 	case "add-win-profile":
 		cli.HandleAddProfile(args, "windows")
 	case "edit-win-profile":
@@ -304,7 +294,6 @@ func InitLang(args []string, v string) {
 		cli.HandleProfileList("windows")
 	case "--current-win-profile":
 		cli.HandleCurrentProfile("windows")
-
 	case "add-linux-profile":
 		cli.HandleAddProfile(args, "linux")
 	case "edit-linux-profile":
@@ -317,7 +306,6 @@ func InitLang(args []string, v string) {
 		cli.HandleProfileList("linux")
 	case "--current-linux-profile":
 		cli.HandleCurrentProfile("linux")
-
 	case "color":
 		cli.HandleColor(args)
 	case "updates":
@@ -326,7 +314,6 @@ func InitLang(args []string, v string) {
 		cli.HandleShowColors()
 	case "--updates":
 		cli.HandleShowUpdates()
-
 	case "clear-cache":
 		if !handleClearCache() {
 			commandFailed = true
@@ -343,12 +330,10 @@ func InitLang(args []string, v string) {
 		if !handlePut(projectPath, args[1:]) {
 			commandFailed = true
 		}
-
 	case "--help", "-h":
 		printHelp()
 	case "--version", "-v":
 		printVersion()
-
 	default:
 		fmt.Printf(cli.Colors.Error("Unknown command: %s\n"), args[0])
 		fmt.Println(cli.Colors.Warning("Run 'weesk --help' for usage"))
@@ -363,6 +348,7 @@ func InitLang(args []string, v string) {
 
 func parseFlags(args []string) []string {
 	var result []string
+
 	showTokens = false
 	showAST = false
 	saveC = false
@@ -516,6 +502,7 @@ func handleClearCache() bool {
 			fmt.Println(cli.Colors.Error("  failed: " + t + ": " + err.Error()))
 		}
 	}
+
 	if failed {
 		fmt.Println(cli.Colors.Error("Some cache entries could not be removed."))
 		return false
@@ -678,6 +665,7 @@ func handleClearLocal(defaultProject string) bool {
 			fmt.Println(cli.Colors.Error("  failed: " + t + ": " + err.Error()))
 		}
 	}
+
 	if failed {
 		fmt.Println(cli.Colors.Error("Some log entries could not be removed."))
 		return false
@@ -708,7 +696,6 @@ func confirm(question string, defaultYes bool) bool {
 	if !isTerminal(os.Stdin) {
 		return defaultYes
 	}
-
 	if uncolored {
 		return confirmText(question, defaultYes)
 	}
@@ -756,7 +743,6 @@ func confirm(question string, defaultYes bool) bool {
 			fmt.Printf("\n")
 			return defaultYes
 		}
-
 		switch b {
 		case '\t', ' ': // Tab / пробел — переключить
 			selectedYes = !selectedYes
@@ -794,16 +780,13 @@ func confirmText(question string, defaultYes bool) bool {
 	if defaultYes {
 		suffix = "[Y/n]"
 	}
-
 	fmt.Printf("%s %s ", cli.Colors.Warning(question), suffix)
-
 	reader := bufio.NewReader(os.Stdin)
 	line, err := reader.ReadString('\n')
 	if err != nil && err != io.EOF {
 		return defaultYes
 	}
 	answer := strings.ToLower(strings.TrimSpace(line))
-
 	switch answer {
 	case "y", "yes":
 		return true
@@ -866,7 +849,6 @@ func humanSize(n int64) string {
 
 func setupZig(args []string) {
 	startTime := time.Now()
-
 	force := false
 	for _, a := range args {
 		if a == "--force" {
@@ -885,7 +867,6 @@ func setupZig(args []string) {
 	}
 
 	zigPath := filepath.Join(zigDir, zigExeName())
-
 	var installedVersion string
 	if _, err := os.Stat(zigPath); err == nil {
 		installedVersion, _ = getZigVersion(zigPath)
@@ -895,12 +876,10 @@ func setupZig(args []string) {
 	latestVersion, err := fetchLatestZigVersion()
 	if err != nil {
 		fmt.Println(cli.Colors.Warning("Cannot fetch latest version: " + err.Error()))
-
 		if installedVersion != "" && !force {
 			fmt.Printf(cli.Colors.Success("Zig already installed: %s\n"), installedVersion)
 			return
 		}
-
 		errors.NewFatalError("3201",
 			"Cannot determine Zig version to download and no local Zig found", 0, 0, "")
 		printErrorReport(startTime, "", nil)
@@ -916,7 +895,6 @@ func setupZig(args []string) {
 			fmt.Println(cli.Colors.Info("Use --force to re-download."))
 			return
 		}
-
 		fmt.Println(cli.BG_YELLOW + cli.BLACK + " WARNING " + cli.RESET +
 			" New zig version available: " +
 			cli.BRIGHT_WHITE + latestVersion + cli.RESET +
@@ -941,11 +919,9 @@ func setupZig(args []string) {
 
 func buildProject() {
 	startTime := time.Now()
-
 	fmt.Println(cli.Colors.Bold(cli.Colors.Cyan("Building Weesk project...")))
 
 	projectPath := buildPath
-
 	configPath := filepath.Join(projectPath, "manifest.weesk")
 	cfg := front.ParseConfig(configPath)
 	if cfg == nil {
@@ -972,6 +948,7 @@ func buildProject() {
 		printErrorReport(startTime, mainFile, nil)
 		return
 	}
+
 	sourceLines := strings.Split(string(content), "\n")
 
 	// Резолвер: main.wsk отдаём уже прочитанным, остальные (включая builtin)
@@ -1006,7 +983,6 @@ func buildProject() {
 			tok = lexer.NextToken()
 		}
 		fmt.Println()
-
 		if errors.HasFatal() {
 			printErrorReport(startTime, mainFile, sourceLines)
 			os.Exit(1)
@@ -1032,7 +1008,6 @@ func buildProject() {
 
 	semantic := midlevel.NewSemanticAnalyzer(mainProg)
 	semantic.SetImportManager(im)
-
 	if !semantic.Analyze() {
 		if len(semantic.Errors) > 0 {
 			for _, e := range semantic.Errors {
@@ -1053,7 +1028,6 @@ func buildProject() {
 	// локальные + ТОЛЬКО экспортируемые импортированные.
 	visibleFunctions := make([]*front.Function, len(mainProg.Functions))
 	copy(visibleFunctions, mainProg.Functions)
-
 	importedExported := im.GetExportedFunctionsInternal()
 	visibleFunctions = append(visibleFunctions, importedExported...)
 
@@ -1061,7 +1035,6 @@ func buildProject() {
 	// локальные + ВСЕ импортированные (включая приватные либы).
 	allFunctions := make([]*front.Function, len(mainProg.Functions))
 	copy(allFunctions, mainProg.Functions)
-
 	importedAll := im.GetAllFunctionsInternal()
 	allFunctions = append(allFunctions, importedAll...)
 
@@ -1076,6 +1049,7 @@ func buildProject() {
 		Classes:        mainProg.Classes,
 		Enums:          mainProg.Enums,
 	}
+
 	var optProg *front.Program
 	if noOptimize {
 		optProg = mergedProg
@@ -1091,7 +1065,6 @@ func buildProject() {
 	fmt.Printf(cli.Colors.Info("Generated IR with %d functions\n"), len(ir.Functions))
 
 	pm := cli.NewProfileManager()
-
 	outDir, outName := "", ""
 	if strings.TrimSpace(cfg.OutFile) != "" {
 		outDir = filepath.Dir(cfg.OutFile)
@@ -1107,7 +1080,6 @@ func buildProject() {
 		WindowsCCFlags: cfg.WindowsCCFlags,
 		DarwinCCFlags:  cfg.DarwinCCFlags,
 	}
-
 	if buildConfig.OutputName == "" {
 		buildConfig.OutputName = cfg.Name + "_" + cfg.Version
 	}
@@ -1117,7 +1089,6 @@ func buildProject() {
 	if buildConfig.OutputName == "" {
 		buildConfig.OutputName = "myapp"
 	}
-
 	if err := os.MkdirAll(buildConfig.OutputDir, 0755); err != nil {
 		errors.NewFatalError("0022", fmt.Sprintf("Cannot create output directory: %v", err), 0, 0, "")
 		printErrorReport(startTime, mainFile, sourceLines)
@@ -1128,7 +1099,6 @@ func buildProject() {
 	fmt.Println("Generating C code...")
 	back := backend.NewBackend(optProg)
 	cCode := back.GenCFromIR(ir)
-
 	if saveC {
 		cFileName := filepath.Join(buildConfig.OutputDir, "output.c")
 		if err := os.WriteFile(cFileName, []byte(cCode), 0644); err == nil {
@@ -1158,7 +1128,6 @@ func testProject() {
 // buildLib собирает .wslib из проекта.
 func buildLib(projectPath string) {
 	startTime := time.Now()
-
 	fmt.Println(cli.Colors.Bold(cli.Colors.Cyan("Building Weesk library...")))
 
 	configPath := filepath.Join(projectPath, "manifest.weesk")
@@ -1174,6 +1143,7 @@ func buildLib(projectPath string) {
 		printErrorReport(startTime, "", nil)
 		return
 	}
+
 	if len(cfg.Authors) == 0 {
 		errors.NewFatalError("3108",
 			"Library must declare at least one author: authors[(\"your-name\")]",
@@ -1182,6 +1152,7 @@ func buildLib(projectPath string) {
 		os.Exit(1)
 		return
 	}
+
 	if cfg.Version == "" {
 		cfg.Version = "0.0.0"
 	}
@@ -1198,6 +1169,7 @@ func buildLib(projectPath string) {
 		printErrorReport(startTime, mainFile, nil)
 		return
 	}
+
 	sourceLines := strings.Split(string(content), "\n")
 
 	errors.SetSourceResolver(func(path string) []string {
@@ -1222,7 +1194,6 @@ func buildLib(projectPath string) {
 	// свои функции + ТОЛЬКО экспортируемые импортированные.
 	visibleFunctions := make([]*front.Function, len(mainProg.Functions))
 	copy(visibleFunctions, mainProg.Functions)
-
 	for _, fn := range im.GetExportedFunctionsInternal() {
 		visibleFunctions = append(visibleFunctions, fn)
 	}
@@ -1231,7 +1202,6 @@ func buildLib(projectPath string) {
 	// свои + ВСЕ импортированные (включая приватные либы-зависимостей).
 	allFunctions := make([]*front.Function, len(mainProg.Functions))
 	copy(allFunctions, mainProg.Functions)
-
 	for _, fn := range im.GetAllFunctionsInternal() {
 		allFunctions = append(allFunctions, fn)
 	}
@@ -1247,16 +1217,17 @@ func buildLib(projectPath string) {
 		Classes:        mainProg.Classes,
 		Enums:          mainProg.Enums,
 	}
+
 	mergedProg = front.ExpandInserts(mergedProg)
 	if errors.HasFatal() {
 		printErrorReport(startTime, mainFile, sourceLines)
 		os.Exit(1)
 		return
 	}
+
 	semantic := midlevel.NewSemanticAnalyzer(mergedProg)
 	semantic.SetImportManager(im)
 	semantic.SetLibraryMode(true) // либе не нужен main()
-
 	if !semantic.Analyze() {
 		for _, e := range semantic.Errors {
 			code := e.Code
@@ -1343,7 +1314,6 @@ func buildLib(projectPath string) {
 		outDir = "bin"
 	}
 	outDir = filepath.Join(projectPath, outDir)
-
 	if err := os.MkdirAll(outDir, 0755); err != nil {
 		errors.NewFatalError("0022",
 			fmt.Sprintf("Cannot create output directory: %v", err), 0, 0, "")
@@ -1351,10 +1321,8 @@ func buildLib(projectPath string) {
 		os.Exit(1)
 		return
 	}
-
 	outName := utils.LibraryFileName(cfg.Name, cfg.Version)
 	outPath := filepath.Join(outDir, outName)
-
 	if err := front.WriteLibrary(outPath, lib); err != nil {
 		errors.NewFatalError("3104",
 			fmt.Sprintf("Cannot write .wslib: %v", err), 0, 0, outPath)
@@ -1431,7 +1399,6 @@ func checkWeeskInBackground() {
 
 	client := &http.Client{Timeout: 15 * time.Second}
 	apiURL := "https://api.github.com/repos/" + weeskRepo + "/releases/latest"
-
 	req, err := http.NewRequest("GET", apiURL, nil)
 	if err != nil {
 		weeskCheckMu.Lock()
@@ -1450,7 +1417,6 @@ func checkWeeskInBackground() {
 		return
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != 200 {
 		weeskCheckMu.Lock()
 		weeskCheckResult = result
@@ -1492,20 +1458,16 @@ func printZigWarning() {
 	}
 
 	var msg string
-
 	switch {
 	case !r.HasLocal && !r.HasSystem:
 		msg = "Zig is not installed. Run 'weesk setup-zig' to download it."
-
 	case r.Latest == "":
 		return
-
 	case compareVersions(r.Installed, r.Latest) < 0:
 		msg = "New Zig version available: " +
 			cli.BRIGHT_WHITE + r.Latest + cli.RESET +
 			cli.BRIGHT_BLACK + " (current: " + r.Installed + ")" + cli.RESET +
 			" — run 'weesk setup-zig' to update."
-
 	default:
 		return
 	}
@@ -1553,7 +1515,6 @@ func printInfo(msg string) {
 func compareVersions(a, b string) int {
 	aParts := splitVersion(a)
 	bParts := splitVersion(b)
-
 	n := len(aParts)
 	if len(bParts) > n {
 		n = len(bParts)
@@ -1599,7 +1560,6 @@ func splitVersion(v string) []int {
 
 func zigInstallDir() (string, error) {
 	var base string
-
 	switch runtime.GOOS {
 	case "windows":
 		base = os.Getenv("LOCALAPPDATA")
@@ -1635,13 +1595,11 @@ func getZigVersion(zigPath string) (string, error) {
 // fetchLatestZigVersion — получает последнюю стабильную версию Zig с index.json.
 func fetchLatestZigVersion() (string, error) {
 	client := &http.Client{Timeout: 15 * time.Second}
-
 	resp, err := client.Get("https://ziglang.org/download/index.json")
 	if err != nil {
 		return "", fmt.Errorf("cannot fetch index.json: %w", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != 200 {
 		return "", fmt.Errorf("index.json: HTTP %d", resp.StatusCode)
 	}
@@ -1679,13 +1637,11 @@ func fetchLatestZigVersion() (string, error) {
 // zigDownloadURLFor — возвращает URL архива для указанной версии под текущую ОС/архитектуру.
 func zigDownloadURLFor(version string) (string, error) {
 	client := &http.Client{Timeout: 15 * time.Second}
-
 	resp, err := client.Get("https://ziglang.org/download/index.json")
 	if err != nil {
 		return "", fmt.Errorf("cannot fetch index.json: %w", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != 200 {
 		return "", fmt.Errorf("index.json: HTTP %d", resp.StatusCode)
 	}
@@ -1701,7 +1657,6 @@ func zigDownloadURLFor(version string) (string, error) {
 	}
 
 	platformKey := zigPlatformKey()
-
 	filesRaw, ok := versionData[platformKey]
 	if !ok {
 		return "", fmt.Errorf("platform %s not found for version %s", platformKey, version)
@@ -1746,13 +1701,11 @@ func zigPlatformKey() string {
 
 func fetchMirrorList() []string {
 	client := &http.Client{Timeout: 15 * time.Second}
-
 	resp, err := client.Get("https://ziglang.org/download/community-mirrors.txt")
 	if err != nil {
 		return nil
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != 200 {
 		return nil
 	}
@@ -1767,6 +1720,7 @@ func fetchMirrorList() []string {
 	}
 	if err := scanner.Err(); err != nil {
 	}
+
 	return mirrors
 }
 
@@ -1778,20 +1732,17 @@ func downloadZigWithFallback(targetDir, version string) error {
 	}
 
 	candidates := []string{officialURL}
-
 	mirrors := fetchMirrorList()
 	if len(mirrors) > 0 {
 		rand.Seed(time.Now().UnixNano())
 		rand.Shuffle(len(mirrors), func(i, j int) {
 			mirrors[i], mirrors[j] = mirrors[j], mirrors[i]
 		})
-
 		u, err := url.Parse(officialURL)
 		if err != nil {
 			return fmt.Errorf("cannot parse URL: %w", err)
 		}
 		path := u.Path
-
 		for _, m := range mirrors {
 			m = strings.TrimRight(m, "/")
 			candidates = append(candidates, m+path)
@@ -1799,10 +1750,8 @@ func downloadZigWithFallback(targetDir, version string) error {
 	}
 
 	var lastErr error
-
 	for i, downloadURL := range candidates {
 		fmt.Printf("  [%d/%d] %s\n", i+1, len(candidates), downloadURL)
-
 		tmpFile, err := os.CreateTemp("", "zig-*"+zigArchiveExt())
 		if err != nil {
 			return err
@@ -1879,8 +1828,8 @@ func extractZip(archive, targetDir string) error {
 		if name == "" {
 			continue
 		}
-		outPath := filepath.Join(targetDir, name)
 
+		outPath := filepath.Join(targetDir, name)
 		if f.FileInfo().IsDir() {
 			os.MkdirAll(outPath, 0755)
 			continue
@@ -1891,11 +1840,13 @@ func extractZip(archive, targetDir string) error {
 		if err != nil {
 			return err
 		}
+
 		rc, err := f.Open()
 		if err != nil {
 			out.Close()
 			return err
 		}
+
 		_, err = io.Copy(out, rc)
 		rc.Close()
 		out.Close()
@@ -1903,6 +1854,7 @@ func extractZip(archive, targetDir string) error {
 			return err
 		}
 	}
+
 	return nil
 }
 
@@ -1914,7 +1866,7 @@ func extractTarXz(archive, targetDir string) error {
 }
 
 // ============================================================
-// AST printing (без изменений)
+// AST printing
 // ============================================================
 
 func printAST(node front.Node, indent int) {
@@ -1934,6 +1886,18 @@ func printAST(node front.Node, indent int) {
 		}
 		for _, fn := range n.Functions {
 			printAST(fn, indent+1)
+		}
+		for _, gv := range n.GlobalVars {
+			printAST(gv, indent+1)
+		}
+		for _, od := range n.Objects {
+			printAST(od, indent+1)
+		}
+		for _, cd := range n.Classes {
+			printAST(cd, indent+1)
+		}
+		for _, ed := range n.Enums {
+			printAST(ed, indent+1)
 		}
 
 	case *front.ErrorDecl:
@@ -1957,6 +1921,64 @@ func printAST(node front.Node, indent int) {
 				cli.Colors.Cyan(field.Name),
 				field.Type,
 				defStr)
+		}
+
+	case *front.EnumDecl:
+		exportStr := ""
+		if !n.IsExport {
+			exportStr = cli.Colors.Dim(" (private)")
+		}
+		fmt.Printf("%s%s %s%s\n", prefix,
+			cli.Colors.Magenta("EnumDecl"),
+			cli.Colors.Bold(n.Name),
+			exportStr)
+		for _, v := range n.Values {
+			fmt.Printf("%s  %s\n", prefix, cli.Colors.Green(v.Name))
+		}
+
+	case *front.ObjectDecl:
+		exportStr := ""
+		if !n.IsExport {
+			exportStr = cli.Colors.Dim(" (private)")
+		}
+		fmt.Printf("%s%s %s%s\n", prefix,
+			cli.Colors.Magenta("ObjectDecl"),
+			cli.Colors.Bold(n.Name),
+			exportStr)
+		if len(n.Classes) > 0 {
+			fmt.Printf("%s  %s %s\n", prefix,
+				cli.Colors.Dim("classes:"), cli.Colors.Green(strings.Join(n.Classes, ", ")))
+		}
+		if len(n.Errors) > 0 {
+			fmt.Printf("%s  %s %s\n", prefix,
+				cli.Colors.Dim("err:"), cli.Colors.Green(strings.Join(n.Errors, ", ")))
+		}
+		for _, f := range n.Fields {
+			constStr := ""
+			if f.IsConst {
+				constStr = cli.Colors.Dim(" const")
+			}
+			fmt.Printf("%s  %s: %s%s\n", prefix,
+				cli.Colors.Cyan(f.Name),
+				f.Type,
+				constStr)
+		}
+
+	case *front.ClassDecl:
+		fmt.Printf("%s%s %s\n", prefix,
+			cli.Colors.Magenta("ClassDecl"),
+			cli.Colors.Bold(n.Name))
+		for _, m := range n.Methods {
+			printAST(m, indent+1)
+		}
+
+	case *front.ObjectInstance:
+		fmt.Printf("%s%s %s\n", prefix,
+			cli.Colors.Magenta("ObjectInstance"),
+			cli.Colors.Bold(n.ObjectName))
+		for name, value := range n.Fields {
+			fmt.Printf("%s  %s:\n", prefix, cli.Colors.Cyan(name))
+			printAST(value, indent+2)
 		}
 
 	case *front.TryStmt:
@@ -2008,18 +2030,38 @@ func printAST(node front.Node, indent int) {
 			allStr = " (all)"
 		}
 		fmt.Printf("%s%s %s (alias: %s)%s\n", prefix, cli.Colors.Cyan("Import"), n.Path, alias, allStr)
+		if len(n.Items) > 0 {
+			names := []string{}
+			for _, it := range n.Items {
+				s := it.Name
+				if it.IsFunc {
+					s += "()"
+				}
+				names = append(names, s)
+			}
+			fmt.Printf("%s  %s {%s}\n", prefix, cli.Colors.Dim("selective:"), strings.Join(names, ", "))
+		}
 
 	case *front.Function:
 		exportStr := ""
 		if !n.IsExport {
 			exportStr = cli.Colors.Dim(" (non-exportable)")
 		}
-		fmt.Printf("%s%s %s(%s) -> %s%s\n", prefix,
+		refStr := ""
+		if n.ReturnsRef {
+			refStr = cli.Colors.Cyan(" &")
+		}
+		fmt.Printf("%s%s %s(%s) -> %s%s%s\n", prefix,
 			cli.Colors.Yellow("Function"),
 			cli.Colors.Bold(n.Name),
 			formatParams(n.Params),
+			refStr,
 			n.ReturnType,
 			exportStr)
+		if n.ReturnsRef && n.RefOrigin != "" {
+			fmt.Printf("%s  %s %s\n", prefix,
+				cli.Colors.Dim("ref-origin:"), cli.Colors.Green(n.RefOrigin))
+		}
 		if n.Body != nil {
 			printAST(n.Body, indent+1)
 		}
@@ -2042,9 +2084,14 @@ func printAST(node front.Node, indent int) {
 				initStr += "..."
 			}
 		}
-		fmt.Printf("%s%s %s %s%s\n", prefix,
+		refMark := ""
+		if n.IsRef {
+			refMark = "&"
+		}
+		fmt.Printf("%s%s %s %s%s%s\n", prefix,
 			cli.Colors.Magenta("Var"),
 			n.Type,
+			refMark,
 			n.Name,
 			initStr)
 
@@ -2133,10 +2180,16 @@ func printAST(node front.Node, indent int) {
 		}
 
 	case *front.ForInStmt:
-		fmt.Printf("%s%s %s %s in ...\n", prefix,
+		varsStr := ""
+		for i, v := range n.Vars {
+			if i > 0 {
+				varsStr += ", "
+			}
+			varsStr += v.Type + " " + v.Name
+		}
+		fmt.Printf("%s%s %s in ...\n", prefix,
 			cli.Colors.Yellow("ForIn"),
-			n.VarType,
-			n.VarName)
+			varsStr)
 		if n.Iterable != nil {
 			printAST(n.Iterable, indent+1)
 		}
@@ -2217,7 +2270,11 @@ func formatParams(params []*front.Param) string {
 		if i > 0 {
 			result += ", "
 		}
-		result += p.Type + " " + p.Name
+		refMark := ""
+		if p.IsRef {
+			refMark = "&"
+		}
+		result += p.Type + " " + refMark + p.Name
 	}
 	return result
 }
@@ -2235,7 +2292,7 @@ func printHelp() {
 	fmt.Println()
 	fmt.Println(cli.Colors.Bold("COMMANDS:"))
 	fmt.Println("  build                 Build project from current directory")
-	fmt.Println("  build --path=\"DIR\"    Build project from specified directory")
+	fmt.Println("  build --path=<DIR>    Build project from specified directory")
 	fmt.Println("  test                  Run tests")
 	fmt.Println("  build-lib             Build library (.wslib) from current directory")
 	fmt.Println()
@@ -2248,7 +2305,7 @@ func printHelp() {
 	fmt.Println("  --dry-run                      Show what pack/put would do")
 	fmt.Println()
 	fmt.Println(cli.Colors.Dim("  manifest.weesk: shifting[\"depends.wds\"]"))
-	fmt.Println(cli.Colors.Dim(`  depends.wds:  "deps/some.h" -> "%buildOutPath/";`))
+	fmt.Println(cli.Colors.Dim(`  depends.wds: "deps/some.h" -> "%buildOutPath/";`))
 	fmt.Println(cli.Colors.Dim("  variables:    %name %version %buildOutPath %testOutPath %libs"))
 	fmt.Println()
 	fmt.Println(cli.Colors.Bold("WINDOWS PROFILE MANAGEMENT:"))
@@ -2355,6 +2412,7 @@ func collectLibraryCCFlags(projectPath string, cfg *front.Config) (linux, window
 			continue
 		}
 		authorPath := filepath.Join(libsRoot, authorDir.Name())
+
 		nameEntries, err := os.ReadDir(authorPath)
 		if err != nil {
 			continue
@@ -2373,6 +2431,7 @@ func collectLibraryCCFlags(projectPath string, cfg *front.Config) (linux, window
 			darwin = appendUnique(darwin, c.Darwin...)
 		}
 	}
+
 	return linux, windows, darwin
 }
 
@@ -2394,9 +2453,11 @@ func wspkgConfirm(kind wspkg.ConfirmKind, question string, details []string, def
 			fmt.Printf("  %s %s\n", cli.Colors.Warning("!"), d)
 		}
 	}
+
 	if kind == wspkg.ConfirmOverwrite && assumeYes {
 		return true
 	}
+
 	return confirm(question, defaultYes)
 }
 
@@ -2429,10 +2490,10 @@ func handlePack(projectPath string, args []string) bool {
 	}
 
 	for _, f := range result.Foreign {
-		fmt.Println(fmt.Sprintf("%s Non-standard file in package:%s "+f, cli.BG_BLACK+cli.YELLOW+" WARN "+cli.RESET+cli.YELLOW, cli.RESET))
+		fmt.Println(fmt.Sprintf("%s Non-standard file in package:%s %s", cli.BG_BLACK+cli.YELLOW+" WARN "+cli.RESET+cli.YELLOW, cli.RESET, f))
 	}
 	for _, f := range result.Dangerous {
-		fmt.Println(fmt.Sprintf("%s Non-standard file in package:%s "+f, cli.BRIGHT_RED+cli.BG_BLACK+" DANGER "+cli.RESET+cli.BRIGHT_RED, cli.RESET))
+		fmt.Println(fmt.Sprintf("%s Non-standard file in package:%s %s", cli.BRIGHT_RED+cli.BG_BLACK+" DANGER "+cli.RESET+cli.BRIGHT_RED, cli.RESET, f))
 	}
 
 	if dryRun {
@@ -2450,7 +2511,6 @@ func handlePack(projectPath string, args []string) bool {
 
 func handlePut(projectPath string, args []string) bool {
 	const usage = `Usage: weesk put -lib="file.wspkg" [--force] [--allow-foreign] [--dry-run] [--yes]`
-
 	pkg := ""
 	force := false
 	allowForeign := false
@@ -2478,6 +2538,7 @@ func handlePut(projectPath string, args []string) bool {
 			pkg = a
 		}
 	}
+
 	pkg = strings.Trim(strings.TrimSpace(pkg), `"'`)
 
 	result, err := wspkg.Install(wspkg.InstallOptions{
@@ -2529,6 +2590,7 @@ func handlePut(projectPath string, args []string) bool {
 	for _, dep := range result.Dependencies {
 		fmt.Println(cli.Colors.Warning("Dependency not installed automatically: " + dep))
 	}
+
 	return true
 }
 
@@ -2560,12 +2622,14 @@ func exportableObjects(prog *front.Program) ([]*front.ObjectDecl, []*front.Class
 			need[cn] = true
 		}
 	}
+
 	classes := []*front.ClassDecl{}
 	for _, cd := range prog.Classes {
 		if cd != nil && need[cd.Name] {
 			classes = append(classes, cd)
 		}
 	}
+
 	return objs, classes
 }
 
@@ -2745,5 +2809,6 @@ func collectUsedImportPaths(prog *front.Program, im *front.ImportManager) map[st
 	for _, gv := range prog.GlobalVars {
 		walk(gv.Expr)
 	}
+
 	return used
 }

@@ -2366,30 +2366,66 @@ func (sa *SemanticAnalyzer) analyzeWhile(while *front.WhileStmt) front.Node {
 func (sa *SemanticAnalyzer) analyzeForIn(forIn *front.ForInStmt) front.Node {
 	sa.LoopDepth++
 	defer func() { sa.LoopDepth-- }()
+
+	sa.analyzeNode(forIn.Iterable)
 	iterType := sa.getNodeType(forIn.Iterable)
 
-	var elemType string
-	switch {
-	case iterType == "string":
-		elemType = "string"
-	case utils.IsArrayType(iterType):
-		elemType = utils.ParseArrayElemType(iterType)
-		if elemType == "" {
-			elemType = "any"
+	if iterType == "int" {
+		if len(forIn.Vars) != 1 {
+			sa.addError("0631", "Iterating over 'int' requires exactly 1 variable (e.g., 'for (int i in 100)')",
+				forIn.GetLine(), forIn.GetColumn(), sa.CurrentFile)
+			return forIn
 		}
-	default:
-		sa.addError("0631",
-			fmt.Sprintf("Cannot iterate over '%s' — expected arr or string", iterType),
+		if forIn.Vars[0].Type != "int" {
+			sa.addError("0632", fmt.Sprintf("Iterating over 'int' requires 'int' variable, got '%s'", forIn.Vars[0].Type),
+				forIn.GetLine(), forIn.GetColumn(), sa.CurrentFile)
+		}
+		sa.CurrentScope.Define(forIn.Vars[0].Name, SYM_VARIABLE, "int", false)
+
+	} else if iterType == "dict" {
+		if len(forIn.Vars) != 2 {
+			sa.addError("0631", "Iterating over 'dict' requires exactly 2 variables (e.g., 'for (string k, any v in d)')",
+				forIn.GetLine(), forIn.GetColumn(), sa.CurrentFile)
+			return forIn
+		}
+		if forIn.Vars[0].Type != "string" {
+			sa.addError("0632", fmt.Sprintf("Dict key variable must be 'string', got '%s'", forIn.Vars[0].Type),
+				forIn.GetLine(), forIn.GetColumn(), sa.CurrentFile)
+		}
+		if forIn.Vars[1].Type != "any" {
+			sa.addError("0632", fmt.Sprintf("Dict value variable must be 'any', got '%s'", forIn.Vars[1].Type),
+				forIn.GetLine(), forIn.GetColumn(), sa.CurrentFile)
+		}
+		sa.CurrentScope.Define(forIn.Vars[0].Name, SYM_VARIABLE, "string", false)
+		sa.CurrentScope.Define(forIn.Vars[1].Name, SYM_VARIABLE, "any", false)
+
+	} else if utils.IsArrayType(iterType) || iterType == "string" {
+		if len(forIn.Vars) != 1 {
+			sa.addError("0631", "Iterating over array/string requires exactly 1 variable",
+				forIn.GetLine(), forIn.GetColumn(), sa.CurrentFile)
+			return forIn
+		}
+		var elemType string
+		if iterType == "string" {
+			elemType = "string"
+		} else {
+			elemType = utils.ParseArrayElemType(iterType)
+			if elemType == "" {
+				elemType = "any"
+			}
+		}
+		if forIn.Vars[0].Type != elemType && forIn.Vars[0].Type != "any" {
+			sa.addError("0632", fmt.Sprintf("Element type mismatch: expected '%s', got '%s'", elemType, forIn.Vars[0].Type),
+				forIn.GetLine(), forIn.GetColumn(), sa.CurrentFile)
+		}
+		sa.CurrentScope.Define(forIn.Vars[0].Name, SYM_VARIABLE, forIn.Vars[0].Type, false)
+
+	} else {
+		sa.addError("0631", fmt.Sprintf("Cannot iterate over '%s' — expected int, dict, arr or string", iterType),
 			forIn.GetLine(), forIn.GetColumn(), sa.CurrentFile)
 		return forIn
 	}
-	if forIn.VarType != elemType && forIn.VarType != "any" && elemType != "any" {
-		sa.addError("0632",
-			fmt.Sprintf("Element type mismatch: expected '%s', got '%s'",
-				elemType, forIn.VarType),
-			forIn.GetLine(), forIn.GetColumn(), sa.CurrentFile)
-	}
-	sa.CurrentScope.Define(forIn.VarName, SYM_VARIABLE, forIn.VarType, false)
+
 	if forIn.Body != nil {
 		sa.analyzeBlock(forIn.Body, false)
 	}
@@ -3063,7 +3099,8 @@ func (sa *SemanticAnalyzer) checkUnusedVariables(block *front.Block, used map[st
 	for _, stmt := range block.Statements {
 		switch n := stmt.(type) {
 		case *front.VarDecl:
-			if !used[n.Name] {
+			// Внутри case *front.VarDecl:
+			if !used[n.Name] && n.Name != "_" {
 				errors.NewWarning("2000",
 					fmt.Sprintf("Unused variable '%s'", n.Name),
 					n.GetLine(), n.GetColumn(), sa.CurrentFile)

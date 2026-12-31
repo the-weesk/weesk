@@ -570,6 +570,19 @@ func (cg *CodeGenerator) writeTypes() {
 	cg.writeLine("void wsk_array_push_arr(wsk_array* a, wsk_arr v) { wsk_arr copy = v.__is_null ? WSK_NULL_arr : wsk_arr_new(wsk_array_deep_copy(v.value)); wsk_array_push(a, &copy); }")
 	cg.writeLine("wsk_Object wsk_object_value_copy(wsk_Object v);")
 	cg.writeLine("wsk_Object wsk_object_deref_copy(wsk_Object* p);")
+	cg.writeLine("wsk_arr wsk_dict_keys(wsk_dict_ref d) {")
+	cg.writeLine("    if (d.__is_null || !d.value) return WSK_NULL_arr;")
+	cg.writeLine("    wsk_array* keys = wsk_array_new(sizeof(wsk_string), 1);")
+	cg.writeLine("    for (int i = 0; i < d.value->capacity; i++) {")
+	cg.writeLine("        if (d.value->entries[i].key != NULL) {")
+	cg.writeLine("            wsk_string k = wsk_string_new(d.value->entries[i].key);")
+	cg.writeLine("            wsk_array_push_string(keys, k);")
+	cg.writeLine("            free(k.value);")
+	cg.writeLine("        }")
+	cg.writeLine("    }")
+	cg.writeLine("    return wsk_arr_new(keys);")
+	cg.writeLine("}")
+	cg.writeLine("")
 	cg.writeLine("void wsk_array_push_object(wsk_array* a, wsk_Object v) { wsk_Object copy = wsk_object_value_copy(v); wsk_array_push(a, &copy); }")
 	cg.writeLine("void wsk_array_push_dict(wsk_array* a, wsk_dict_ref v) { wsk_dict_ref copy = v.__is_null ? WSK_NULL_dict : wsk_dict_ref_new(wsk_dict_deep_copy(v.value)); wsk_array_push(a, &copy); }")
 	cg.writeLine("void* wsk_array_get(wsk_array* a, int index) {")
@@ -1952,6 +1965,8 @@ func (cg *CodeGenerator) emit(ins *IRInstruction, fn *IRFunction) {
 		cg.writeLine(fmt.Sprintf("%s%s = wsk_string_new(%q);", indent, ins.Result, ins.Arg1))
 	case OpConstChar:
 		cg.writeLine(fmt.Sprintf("%s%s = wsk_char_new(%s);", indent, ins.Result, ins.Arg1))
+	case OpDictKeys:
+		cg.writeLine(fmt.Sprintf("%s%s = wsk_dict_keys(%s);", indent, ins.Result, ins.Arg1))
 	case OpConstBool:
 		v := "0"
 		if ins.Arg1 == "true" {

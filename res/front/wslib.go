@@ -20,8 +20,8 @@ import (
 //
 // ── Структура файла ─────────────────────────────────────────────────────────
 //
-//   "SKLB"                  4 байта магии
-//   formatVersion (1 байт)  должно быть равно WSLibFormatVersion (= 2)
+//   "WSLB"                  4 байта магии
+//   formatVersion (1 байт)  должно быть равно WSLibFormatVersion (= 1)
 //   gzip(payload)           остальное содержимое, сжатое gzip
 //
 // ── Payload (после распаковки) ──────────────────────────────────────────────
@@ -53,13 +53,15 @@ import (
 // ── Теги узлов ──────────────────────────────────────────────────────────────
 //
 //   1  Program        Position, []Import, []Function, []ErrorDecl, []string
-//   2  Import         Position, string Path, string Alias, bool All, bool IsLib
+//   2  Import         Position, string Path, string Alias, bool All, bool IsLib,
+//                     []ImportItem Items
 //   3  Function       Position, Position NamePos, string Name, string ReturnType,
 //                     []string ReturnUnion, []Param, Block Body,
 //                     bool IsExport, bool IsAsync, string File,
-//                     string Module, bool Deprecated, string DeprecatedTip
+//                     string Module, bool Deprecated, string DeprecatedTip,
+//                     string ClassName, bool ReturnsRef, string RefOrigin
 //   4  Param          Position, string Name, string Type, string CurrentType,
-//                     ?Node DefaultValue, bool IsVariadic
+//                     ?Node DefaultValue, bool IsVariadic, bool IsRef
 //   5  Block          Position, []Node Statements
 //   6  TernaryExpr    Position, Node Cond, Node Then, Node Else
 //   7  TypeOf         Position, Node Expr
@@ -71,7 +73,8 @@ import (
 //  13  DictElement    Position, string Key, bool IsStringKey, Node Value
 //  14  DictIndex      Position, string Object, Node Key
 //  15  VarDecl        Position, string Name, string Type, string CurrentType,
-//                     string ElemType, ?Node Expr, bool IsArray, bool IsConst
+//                     string ElemType, ?Node Expr, bool IsArray, bool IsConst,
+//                     bool IsExport, string CurrentObject, bool IsRef
 //  16  Assign         Position, string Name, string Field, ?Node Index,
 //                     ?Node Expr, string Op
 //  17  BinaryExpr     Position, Node Left, string Op, Node Right
@@ -93,8 +96,7 @@ import (
 //  31  CaseStmt       Position, Node Value, []CaseBranch Branches, ?Block Default
 //  32  CaseBranch     Position, []Node Patterns, Block Body
 //  33  WhileStmt      Position, Node Cond, Block Body
-//  34  ForInStmt      Position, string VarType, string VarName,
-//                     Node Iterable, Block Body
+//  34  ForInStmt      Position, []ForInVar Vars, Node Iterable, Block Body
 //  35  IncludeC       Position, string Code
 //  36  IknowIdoBlock  Position, Block Body
 //  37  UnicodeLiteral Position, uvarint Codepoint (uint32)
@@ -113,6 +115,19 @@ import (
 //  48  PostfixExpr    Position, string VarName, string Op
 //  49  NotReady       Position
 //  50  AwaitExpr      Position, Node Expr
+//  51  DeferStmt      Position, Node CallExpr
+//  52  ObjectDecl     Position, Position NamePos, string Name, bool IsExport,
+//                     string Module, string File, []ObjectField Fields,
+//                     []string Classes, []string Errors
+//  53  ObjectField    Position, string Name, string Type, bool IsConst,
+//                     ?Node DefaultValue
+//  54  ClassDecl      Position, Position NamePos, string Name, string Module,
+//                     string File, []Function Methods
+//  55  ObjectInstance Position, string ObjectName, map<string,Node> Fields
+//  56  EnumDecl       Position, Position NamePos, string Name, bool IsExport,
+//                     string Module, string File, []EnumValue Values
+//  57  EnumValue      Position, string Name
+//  58  ImportItem     Position, string Name, bool IsFunc
 //
 // ── Замечания по реализации ────────────────────────────────────────────────
 //
@@ -126,12 +141,11 @@ import (
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Версия формата .wslib.
+// 0 — начальная версия.
+// 1 — добавлены: ForInStmt.Vars ([]ForInVar), VarDecl.IsRef, Function.ReturnsRef, Function.RefOrigin,
 //
-//   - Версия формата .wslib.
-//   - 1 — До релиза статично 1
-//
-// Увеличивайте при любых несовместимых изменениях структуры.
-const WSLibFormatVersion = 0
+//	Import.Items ([]ImportItem), EnumDecl, EnumValue, ImportItem.
+const WSLibFormatVersion = 1
 
 // wslibMagic — магические байты в начале .wslib.
 var wslibMagic = []byte{'W', 'S', 'L', 'B'}
@@ -196,6 +210,9 @@ const (
 	tagObjectField    byte = 53
 	tagClassDecl      byte = 54
 	tagObjectInstance byte = 55
+	tagEnumDecl       byte = 56
+	tagEnumValue      byte = 57
+	tagImportItem     byte = 58
 )
 
 // ============================================================================
@@ -272,8 +289,6 @@ func (w *binWriter) nullableBlock(b *Block) error {
 }
 
 // node — центральный диспетчер по конкретному Go-типу.
-// Возвращает ошибку только для неизвестных типов (баг в новом узле без
-// обновления этого switch'а).
 func (w *binWriter) node(n Node) error {
 	switch v := n.(type) {
 	case *Program:
@@ -286,6 +301,12 @@ func (w *binWriter) node(n Node) error {
 		w.str(v.Alias)
 		w.bool(v.All)
 		w.bool(v.IsLib)
+		w.uvarint(uint64(len(v.Items)))
+		for _, it := range v.Items {
+			if err := w.node(it); err != nil {
+				return err
+			}
+		}
 		return nil
 	case *DeferStmt:
 		w.u8(tagDeferStmt)
@@ -317,6 +338,9 @@ func (w *binWriter) node(n Node) error {
 		w.bool(v.Deprecated)
 		w.str(v.DeprecatedTip)
 		w.str(v.ClassName)
+		// NEW (v1): поддержка возврата ссылок
+		w.bool(v.ReturnsRef)
+		w.str(v.RefOrigin)
 		return nil
 	case *Param:
 		w.u8(tagParam)
@@ -412,8 +436,10 @@ func (w *binWriter) node(n Node) error {
 		}
 		w.bool(v.IsArray)
 		w.bool(v.IsConst)
-		w.bool(v.IsExport)     // NEW (v3)
-		w.str(v.CurrentObject) // NEW (v5)
+		w.bool(v.IsExport)
+		w.str(v.CurrentObject)
+		// NEW (v1): поддержка ссылок в объявлениях переменных
+		w.bool(v.IsRef)
 		return nil
 	case *Assign:
 		w.u8(tagAssign)
@@ -573,8 +599,12 @@ func (w *binWriter) node(n Node) error {
 	case *ForInStmt:
 		w.u8(tagForInStmt)
 		w.pos(v.Position)
-		w.str(v.VarType)
-		w.str(v.VarName)
+		// NEW (v1): сериализация массива переменных вместо одной
+		w.uvarint(uint64(len(v.Vars)))
+		for _, vr := range v.Vars {
+			w.str(vr.Type)
+			w.str(vr.Name)
+		}
 		if err := w.node(v.Iterable); err != nil {
 			return err
 		}
@@ -713,14 +743,12 @@ func (w *binWriter) program(p *Program) error {
 		}
 	}
 	w.strs(p.GlobalIncludeC)
-	// NEW (v3): GlobalVars
 	w.uvarint(uint64(len(p.GlobalVars)))
 	for _, gv := range p.GlobalVars {
 		if err := w.node(gv); err != nil {
 			return err
 		}
 	}
-	// NEW (v5): True-OOP — объекты и классы модуля.
 	w.uvarint(uint64(len(p.Objects)))
 	for _, od := range p.Objects {
 		if err := w.node(od); err != nil {
@@ -730,6 +758,13 @@ func (w *binWriter) program(p *Program) error {
 	w.uvarint(uint64(len(p.Classes)))
 	for _, cd := range p.Classes {
 		if err := w.node(cd); err != nil {
+			return err
+		}
+	}
+	// NEW (v1): Enums
+	w.uvarint(uint64(len(p.Enums)))
+	for _, ed := range p.Enums {
+		if err := w.node(ed); err != nil {
 			return err
 		}
 	}
@@ -1028,6 +1063,12 @@ func (r *binReader) node() (Node, error) {
 		return r.awaitExprNode()
 	case tagNotReady:
 		return r.notReadyNode()
+	case tagEnumDecl:
+		return r.enumDeclNode()
+	case tagEnumValue:
+		return r.enumValueNode()
+	case tagImportItem:
+		return r.importItemNode()
 	default:
 		return r.oopNode(tag)
 	}
@@ -1096,7 +1137,6 @@ func (r *binReader) program() (*Program, error) {
 		return nil, err
 	}
 
-	// NEW (v3): GlobalVars
 	nVars, err := r.count()
 	if err != nil {
 		return nil, err
@@ -1114,7 +1154,6 @@ func (r *binReader) program() (*Program, error) {
 		p.GlobalVars = append(p.GlobalVars, vd)
 	}
 
-	// NEW (v5): True-OOP
 	nObjs, err := r.count()
 	if err != nil {
 		return nil, err
@@ -1148,6 +1187,25 @@ func (r *binReader) program() (*Program, error) {
 		}
 		p.Classes = append(p.Classes, cd)
 	}
+
+	// NEW (v1): Enums
+	nEnums, err := r.count()
+	if err != nil {
+		return nil, err
+	}
+	p.Enums = make([]*EnumDecl, 0, nEnums)
+	for i := 0; i < nEnums; i++ {
+		n, err := r.node()
+		if err != nil {
+			return nil, err
+		}
+		ed, ok := n.(*EnumDecl)
+		if !ok {
+			return nil, fmt.Errorf("program: expected *EnumDecl, got %T", n)
+		}
+		p.Enums = append(p.Enums, ed)
+	}
+
 	return p, nil
 }
 
@@ -1168,6 +1226,23 @@ func (r *binReader) importNode() (*Import, error) {
 	}
 	if v.IsLib, err = r.bool(); err != nil {
 		return nil, err
+	}
+	// NEW (v1): Items
+	nItems, err := r.count()
+	if err != nil {
+		return nil, err
+	}
+	v.Items = make([]*ImportItem, 0, nItems)
+	for i := 0; i < nItems; i++ {
+		n, err := r.node()
+		if err != nil {
+			return nil, err
+		}
+		it, ok := n.(*ImportItem)
+		if !ok {
+			return nil, fmt.Errorf("import: expected *ImportItem, got %T", n)
+		}
+		v.Items = append(v.Items, it)
 	}
 	return v, nil
 }
@@ -1247,6 +1322,13 @@ func (r *binReader) functionNode() (*Function, error) {
 		return nil, err
 	}
 	if f.ClassName, err = r.str(); err != nil {
+		return nil, err
+	}
+	// NEW (v1): чтение полей возврата ссылок
+	if f.ReturnsRef, err = r.bool(); err != nil {
+		return nil, err
+	}
+	if f.RefOrigin, err = r.str(); err != nil {
 		return nil, err
 	}
 	return f, nil
@@ -1482,6 +1564,10 @@ func (r *binReader) varDeclNode() (*VarDecl, error) {
 		return nil, err
 	}
 	if v.CurrentObject, err = r.str(); err != nil {
+		return nil, err
+	}
+	// NEW (v1): чтение флага ссылки
+	if v.IsRef, err = r.bool(); err != nil {
 		return nil, err
 	}
 	return v, nil
@@ -1832,11 +1918,22 @@ func (r *binReader) forInStmtNode() (*ForInStmt, error) {
 		return nil, err
 	}
 	f := &ForInStmt{Position: pos}
-	if f.VarType, err = r.str(); err != nil {
+	// NEW (v1): чтение массива переменных
+	nVars, err := r.count()
+	if err != nil {
 		return nil, err
 	}
-	if f.VarName, err = r.str(); err != nil {
-		return nil, err
+	f.Vars = make([]ForInVar, 0, nVars)
+	for i := 0; i < nVars; i++ {
+		vType, err := r.str()
+		if err != nil {
+			return nil, err
+		}
+		vName, err := r.str()
+		if err != nil {
+			return nil, err
+		}
+		f.Vars = append(f.Vars, ForInVar{Type: vType, Name: vName})
 	}
 	if f.Iterable, err = r.node(); err != nil {
 		return nil, err
@@ -2108,6 +2205,74 @@ func (r *binReader) notReadyNode() (*NotReady, error) {
 	return &NotReady{Position: pos}, nil
 }
 
+func (r *binReader) enumDeclNode() (*EnumDecl, error) {
+	pos, err := r.readPos()
+	if err != nil {
+		return nil, err
+	}
+	namePos, err := r.readPos()
+	if err != nil {
+		return nil, err
+	}
+	e := &EnumDecl{Position: pos, NamePos: namePos}
+	if e.Name, err = r.str(); err != nil {
+		return nil, err
+	}
+	if e.IsExport, err = r.bool(); err != nil {
+		return nil, err
+	}
+	if e.Module, err = r.str(); err != nil {
+		return nil, err
+	}
+	if e.File, err = r.str(); err != nil {
+		return nil, err
+	}
+	n, err := r.count()
+	if err != nil {
+		return nil, err
+	}
+	e.Values = make([]*EnumValue, 0, n)
+	for i := 0; i < n; i++ {
+		node, err := r.node()
+		if err != nil {
+			return nil, err
+		}
+		v, ok := node.(*EnumValue)
+		if !ok {
+			return nil, fmt.Errorf("enum decl: expected *EnumValue, got %T", node)
+		}
+		e.Values = append(e.Values, v)
+	}
+	return e, nil
+}
+
+func (r *binReader) enumValueNode() (*EnumValue, error) {
+	pos, err := r.readPos()
+	if err != nil {
+		return nil, err
+	}
+	v := &EnumValue{Position: pos}
+	if v.Name, err = r.str(); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func (r *binReader) importItemNode() (*ImportItem, error) {
+	pos, err := r.readPos()
+	if err != nil {
+		return nil, err
+	}
+	it := &ImportItem{Position: pos}
+	if it.Name, err = r.str(); err != nil {
+		return nil, err
+	}
+	if it.IsFunc, err = r.bool(); err != nil {
+		return nil, err
+	}
+	return it, nil
+}
+
 // ============================================================================
 // Library — верхнеуровневая структура .wslib
 // ============================================================================
@@ -2315,12 +2480,6 @@ func ParseLibSpec(path string) (LibSpec, error) {
 
 // FindLibrary ищет .wslib в libsDir для данного spec
 // и возвращает прочитанную Library вместе с путём к файлу.
-//
-// Правила:
-//   - Папка: {libsDir}/{author}/{name}/
-//   - Расширение: .wslib (обязательно)
-//   - Если version указан — ищем файл, внутри которого Version == spec.Version
-//   - Если version НЕ указан — в папке должен быть ровно 1 .wslib
 func FindLibrary(libsDir string, spec LibSpec) (*Library, string, error) {
 	dir := fmt.Sprintf("%s/%s/%s",
 		strings.TrimRight(libsDir, "/"), spec.Author, spec.Name)

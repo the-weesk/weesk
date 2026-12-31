@@ -127,9 +127,10 @@ const (
 	OpRangeNew  Opcode = "range_new"  // Result = arr[int] из [Arg1..Arg2]
 
 	// --- Словари ---
-	OpDictNew Opcode = "dict_new" // Result = new empty dict
-	OpDictSet Opcode = "dict_set" // Arg1[Arg2] = Arg3
-	OpDictGet Opcode = "dict_get" // Result = Arg1[Arg2] (always any)
+	OpDictNew  Opcode = "dict_new"  // Result = new empty dict
+	OpDictSet  Opcode = "dict_set"  // Arg1[Arg2] = Arg3
+	OpDictGet  Opcode = "dict_get"  // Result = Arg1[Arg2] (always any)
+	OpDictKeys Opcode = "dict_keys" // Result = arr[string] of keys from Arg1 (dict)
 
 	OpShl     Opcode = "shl"
 	OpShr     Opcode = "shr"

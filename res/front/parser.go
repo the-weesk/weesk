@@ -580,7 +580,7 @@ func (p *Parser) parseStatement() Node {
 		case "IknowIdo":
 			return p.parseIknowIdo()
 		case "for":
-			return p.parseFor()
+			return p.parseForIn()
 		case "return":
 			return p.parseReturn()
 		case "case":
@@ -1318,14 +1318,12 @@ func (p *Parser) parseWhile() Node {
 	return &WhileStmt{Position: pos, Condition: cond, Body: body}
 }
 
-func (p *Parser) parseFor() Node {
+func (p *Parser) parseForIn() Node {
 	if p.hasErrors || errors.HasFatal() {
 		return nil
 	}
-
 	pos := p.pos()
 	p.advance() // for
-
 	if p.peek.Type != TOKEN_LPAREN {
 		p.hasErrors = true
 		errors.NewFatalError("0507",
@@ -1335,27 +1333,44 @@ func (p *Parser) parseFor() Node {
 	}
 	p.advance()
 
-	if !p.isType(p.peek) {
-		p.hasErrors = true
-		errors.NewFatalError("0502",
-			fmt.Sprintf("Expected element type in for-in, got '%s'", p.peek.Literal),
-			p.peek.Line, p.peek.Column, p.FileName)
-		return nil
-	}
-	varType := p.parseType()
-	if varType == "" {
-		return nil
+	var vars []ForInVar
+	for {
+		if !p.isType(p.peek) {
+			p.hasErrors = true
+			errors.NewFatalError("0502",
+				fmt.Sprintf("Expected element type in for-in, got '%s'", p.peek.Literal),
+				p.peek.Line, p.peek.Column, p.FileName)
+			return nil
+		}
+		vType := p.parseType()
+		if vType == "" {
+			return nil
+		}
+		if p.peek.Type != TOKEN_IDENT {
+			p.hasErrors = true
+			errors.NewFatalError("0503",
+				fmt.Sprintf("Expected element name in for-in, got '%s'", p.peek.Literal),
+				p.peek.Line, p.peek.Column, p.FileName)
+			return nil
+		}
+		vName := p.peek.Literal
+		p.advance()
+		vars = append(vars, ForInVar{Type: vType, Name: vName})
+
+		if p.peek.Type == TOKEN_COMMA {
+			p.advance()
+			continue
+		}
+		break
 	}
 
-	if p.peek.Type != TOKEN_IDENT {
+	if len(vars) == 0 || len(vars) > 2 {
 		p.hasErrors = true
-		errors.NewFatalError("0503",
-			fmt.Sprintf("Expected element name in for-in, got '%s'", p.peek.Literal),
-			p.peek.Line, p.peek.Column, p.FileName)
+		errors.NewFatalError("0631",
+			"for-in supports exactly 1 or 2 variables (e.g., 'int i' or 'string k, any v')",
+			pos.Line, pos.Column, p.FileName)
 		return nil
 	}
-	varName := p.peek.Literal
-	p.advance()
 
 	if p.peek.Type != TOKEN_KEYWORD || p.peek.Literal != "in" {
 		p.hasErrors = true
@@ -1387,8 +1402,7 @@ func (p *Parser) parseFor() Node {
 
 	return &ForInStmt{
 		Position: pos,
-		VarType:  varType,
-		VarName:  varName,
+		Vars:     vars,
 		Iterable: iterable,
 		Body:     body,
 	}

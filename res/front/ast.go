@@ -565,10 +565,16 @@ func (w *WhileStmt) GetType() NodeType { return NODE_WHILE }
 // ForInStmt — for (T x in iterable) { ... }
 // ============================================================================
 
+// ForInVar описывает одну переменную в заголовке for-in (например, "int i" или "string k").
+type ForInVar struct {
+	Type string
+	Name string
+}
+
+// ForInStmt — for (Type1 Name1, Type2 Name2 in Iterable) { ... }
 type ForInStmt struct {
 	Position
-	VarType  string
-	VarName  string
+	Vars     []ForInVar // 1 или 2 переменные
 	Iterable Node
 	Body     *Block
 }
