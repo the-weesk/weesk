@@ -1,0 +1,379 @@
+/* ------------------------------------
+               std/array
+    ---------------------------------
+      SPDX-License-Identifier: MIT
+      Copyrights (c) 2026 iamtowvee
+  ------------------------------------- */
+
+includeC ~~~
+/* ---- внутренние хелперы std/array ---- */
+
+static inline const char* __wsk__arr_etype_name(int t) {
+    switch (t) {
+        case 0: return "int";    case 1: return "string"; case 2: return "float";
+        case 3: return "double"; case 4: return "bool";   case 5: return "any";
+        case 6: return "arr";    case 7: return "char";   case 8: return "dict";
+        case 9: return "Object";
+    }
+    return "unknown";
+}
+
+/* any.type -> код типа элемента массива; -1 для null */
+static inline int __wsk__arr_any_etype(wsk_any v) {
+    switch (v.type) {
+        case 0: return 0; case 1: return 1; case 2: return 2; case 3: return 3;
+        case 4: return 4; case 5: return 6; case 7: return 7; case 8: return 8;
+        case 9: return 9;
+    }
+    return -1;
+}
+
+/* Проверка типизации: arr[any] принимает всё, arr[T] — только T. */
+static inline void __wsk__arr_check(wsk_array* a, wsk_any v) {
+    if (!a || a->elem_type == 5) return;
+    int got = __wsk__arr_any_etype(v);
+    if (got == a->elem_type) return;
+    WskError* e = (WskError*)malloc(sizeof(WskError));
+    e->__type = "Error";
+    char buf[160];
+    snprintf(buf, sizeof(buf), "std/array: cannot put '%s' into arr[%s]",
+        got < 0 ? "null" : __wsk__arr_etype_name(got),
+        __wsk__arr_etype_name(a->elem_type));
+    e->msg = wsk_string_new(buf);
+    wsk_throw(e, "std/array", 0, 0);
+}
+
+static inline void __wsk__arr_ensure(wsk_array* a, int need) {
+    if (need <= a->capacity) return;
+    int cap = a->capacity == 0 ? 4 : a->capacity;
+    while (cap < need) cap *= 2;
+    a->data = realloc(a->data, cap * a->elem_size);
+    a->capacity = cap;
+}
+
+static inline void __wsk__arr_insert_raw(wsk_array* a, int i, const void* elem) {
+    __wsk__arr_ensure(a, a->length + 1);
+    char* base = (char*)a->data;
+    memmove(base + (i + 1) * a->elem_size, base + i * a->elem_size,
+            (size_t)(a->length - i) * a->elem_size);
+    memcpy(base + i * a->elem_size, elem, a->elem_size);
+    a->length++;
+}
+
+static inline void __wsk__arr_free_elem(wsk_array* a, int i) {
+    void* p = (char*)a->data + i * a->elem_size;
+    switch (a->elem_type) {
+        case 1: { wsk_string* v = (wsk_string*)p; if (v->value) { free(v->value); v->value = NULL; } break; }
+        case 5: wsk_any_deep_free((wsk_any*)p); break;
+        case 6: { wsk_arr* v = (wsk_arr*)p; if (v->value) { wsk_array_deep_free(v->value); v->value = NULL; } break; }
+        case 8: { wsk_dict_ref* v = (wsk_dict_ref*)p; if (v->value) { wsk_dict_deep_free(v->value); v->value = NULL; } break; }
+        case 9: { wsk_Object* v = (wsk_Object*)p; if (v->value) { wsk_object_deep_free(v->value); v->value = NULL; } break; }
+    }
+}
+
+static inline void __wsk__arr_set_null(wsk_array* a, int i) {
+    void* p = (char*)a->data + i * a->elem_size;
+    switch (a->elem_type) {
+        case 0: *(wsk_int*)p = WSK_NULL_int; break;
+        case 1: *(wsk_string*)p = WSK_NULL_string; break;
+        case 2: *(wsk_float*)p = WSK_NULL_float; break;
+        case 3: *(wsk_double*)p = WSK_NULL_double; break;
+        case 4: *(wsk_bool*)p = WSK_NULL_bool; break;
+        case 5: *(wsk_any*)p = WSK_NULL_any; break;
+        case 6: *(wsk_arr*)p = WSK_NULL_arr; break;
+        case 7: *(wsk_char*)p = 0; break;
+        case 8: *(wsk_dict_ref*)p = WSK_NULL_dict; break;
+        case 9: *(wsk_Object*)p = WSK_NULL_Object; break;
+    }
+}
+
+/* any -> конкретный тип элемента (с владением payload) */
+static inline void __wsk__arr_convert(wsk_array* a, wsk_any v, void* out) {
+    switch (a->elem_type) {
+        case 0: *(wsk_int*)out = any_to_int(v); break;
+        case 1: *(wsk_string*)out = any_to_string(v); break;
+        case 2: *(wsk_float*)out = any_to_float(v); break;
+        case 3: *(wsk_double*)out = any_to_double(v); break;
+        case 4: *(wsk_bool*)out = any_to_bool(v); break;
+        case 6: *(wsk_arr*)out = any_to_arr(v); break;
+        case 7: *(wsk_char*)out = any_to_char(v); break;
+        case 8: *(wsk_dict_ref*)out = any_to_dict(v); break;
+        case 9: *(wsk_Object*)out = any_to_object(v); break;
+        default: *(wsk_any*)out = wsk_any_deep_copy(v); break;
+    }
+}
+
+static inline void __wsk__arr_insert_any(wsk_array* a, int i, wsk_any v) {
+    union { wsk_int i; wsk_string s; wsk_float f; wsk_double d; wsk_bool b;
+            wsk_any a; wsk_arr r; wsk_char c; wsk_dict_ref dr; wsk_Object ob; } tmp;
+    __wsk__arr_convert(a, v, &tmp);
+    __wsk__arr_insert_raw(a, i, &tmp);
+}
+
+static inline void __wsk__arr_set_any(wsk_array* a, int i, wsk_any v) {
+    if (i < 0 || i >= a->length) return;
+    __wsk__arr_free_elem(a, i);
+    union { wsk_int i; wsk_string s; wsk_float f; wsk_double d; wsk_bool b;
+            wsk_any a; wsk_arr r; wsk_char c; wsk_dict_ref dr; wsk_Object ob; } tmp;
+    __wsk__arr_convert(a, v, &tmp);
+    memcpy((char*)a->data + i * a->elem_size, &tmp, a->elem_size);
+}
+
+/* shift=1: удалить и сдвинуть; shift=0: удалить, оставив null-слот */
+static inline void __wsk__arr_remove_at(wsk_array* a, int i, int shift) {
+    if (i < 0 || i >= a->length) return;
+    __wsk__arr_free_elem(a, i);
+    if (shift) {
+        char* base = (char*)a->data;
+        memmove(base + i * a->elem_size, base + (i + 1) * a->elem_size,
+                (size_t)(a->length - i - 1) * a->elem_size);
+        a->length--;
+    } else {
+        __wsk__arr_set_null(a, i);
+    }
+}
+
+static inline int __wsk__arr_elem_eq(wsk_array* a, int i, wsk_any need) {
+    void* p = (char*)a->data + i * a->elem_size;
+    if (need.type == 6) {
+        switch (a->elem_type) {
+            case 0: return ((wsk_int*)p)->__is_null != 0;
+            case 1: return ((wsk_string*)p)->__is_null != 0;
+            case 2: return ((wsk_float*)p)->__is_null != 0;
+            case 3: return ((wsk_double*)p)->__is_null != 0;
+            case 4: return ((wsk_bool*)p)->__is_null != 0;
+            case 5: return ((wsk_any*)p)->type == 6;
+            case 6: return ((wsk_arr*)p)->__is_null != 0;
+            case 8: return ((wsk_dict_ref*)p)->__is_null != 0;
+            case 9: return ((wsk_Object*)p)->__is_null != 0;
+        }
+        return 0;
+    }
+    if (a->elem_type == 5) {
+        wsk_bool r = wsk_any_eq(*(wsk_any*)p, need);
+        return !r.__is_null && r.value;
+    }
+    if (__wsk__arr_any_etype(need) != a->elem_type) return 0;
+    switch (a->elem_type) {
+        case 0: { wsk_int* e = (wsk_int*)p; return !e->__is_null && e->value == need.data.i; }
+        case 1: { wsk_string* e = (wsk_string*)p; return !e->__is_null && need.data.s && strcmp(e->value, need.data.s) == 0; }
+        case 2: { wsk_float* e = (wsk_float*)p; return !e->__is_null && e->value == need.data.f; }
+        case 3: { wsk_double* e = (wsk_double*)p; return !e->__is_null && e->value == need.data.d; }
+        case 4: { wsk_bool* e = (wsk_bool*)p; return !e->__is_null && (e->value != 0) == (need.data.b != 0); }
+        case 7: { wsk_char* e = (wsk_char*)p; return *e == (wsk_char)need.data.i; }
+        case 6: { wsk_arr* e = (wsk_arr*)p; return !e->__is_null && need.data.p && wsk_arr_eq(*e, wsk_arr_new((wsk_array*)need.data.p)).value; }
+        case 8: { wsk_dict_ref* e = (wsk_dict_ref*)p; return !e->__is_null && need.data.p && wsk_dict_eq(*e, wsk_dict_ref_new((wsk_dict*)need.data.p)).value; }
+        case 9: { wsk_Object* e = (wsk_Object*)p; return !e->__is_null && need.data.p && wsk_object_eq(e->value, (WskObject*)need.data.p); }
+    }
+    return 0;
+}
+
+/* копия элемента i с владением payload */
+static inline void __wsk__arr_push_elem_copy(wsk_array* dst, wsk_array* src, int i) {
+    void* p = (char*)src->data + i * src->elem_size;
+    switch (src->elem_type) {
+        case 0: wsk_array_push_int(dst, *(wsk_int*)p); break;
+        case 1: wsk_array_push_string(dst, *(wsk_string*)p); break;
+        case 2: wsk_array_push_float(dst, *(wsk_float*)p); break;
+        case 3: wsk_array_push_double(dst, *(wsk_double*)p); break;
+        case 4: wsk_array_push_bool(dst, *(wsk_bool*)p); break;
+        case 5: wsk_array_push_any(dst, *(wsk_any*)p); break;
+        case 6: wsk_array_push_arr(dst, *(wsk_arr*)p); break;
+        case 7: wsk_array_push_char(dst, *(wsk_char*)p); break;
+        case 8: wsk_array_push_dict(dst, *(wsk_dict_ref*)p); break;
+        case 9: wsk_array_push_object(dst, *(wsk_Object*)p); break;
+    }
+}
+
+static inline wsk_arr __wsk__arr_split(wsk_arr* source, int p) {
+    wsk_array* head = NULL;
+    wsk_array* tail = NULL;
+    if (!source->__is_null && source->value) {
+        wsk_array* a = source->value;
+        if (p < -1) p = -1;
+        if (p > a->length - 1) p = a->length - 1;
+        int headLen = p + 1;
+        head = wsk_array_new(a->elem_size, a->elem_type);
+        tail = wsk_array_new(a->elem_size, a->elem_type);
+        for (int i = 0; i < headLen; i++) __wsk__arr_push_elem_copy(head, a, i);
+        for (int i = headLen; i < a->length; i++) __wsk__arr_push_elem_copy(tail, a, i);
+        for (int i = headLen; i < a->length; i++) __wsk__arr_free_elem(a, i);
+        a->length = headLen;
+    } else {
+        head = wsk_array_new(sizeof(wsk_any), 5);
+        tail = wsk_array_new(sizeof(wsk_any), 5);
+    }
+    wsk_arr out = wsk_arr_new(wsk_array_new(sizeof(wsk_arr), 6));
+    wsk_arr hb = wsk_arr_new(head);
+    wsk_arr tb = wsk_arr_new(tail);
+    __wsk__arr_insert_raw(out.value, 0, &hb);
+    __wsk__arr_insert_raw(out.value, 1, &tb);
+    return out;
+}
+~~~
+
+arr[arr[any]] split(arr &source, int pos) {
+    includeC ~~~
+        if (pos.__is_null) {
+            return wsk_arr_new(wsk_array_new(sizeof(wsk_arr), 6));
+        }
+        return __wsk__arr_split(source, pos.value);
+    ~~~
+	return null
+}
+
+int len(arr source) {
+	return source.length
+}
+
+int indexOf(arr source, any need) {
+	if (source == null) { return null }
+    includeC ~~~
+        wsk_array* a = source.value;
+        for (int i = 0; i < a->length; i++) {
+            if (__wsk__arr_elem_eq(a, i, need)) return wsk_int_new(i);
+        }
+        return WSK_NULL_int;
+    ~~~
+	return null
+}
+
+arr[int] indexOfAll(arr source, any need) {
+	if (source == null) { return null }
+    includeC ~~~
+        wsk_array* out = wsk_array_new(sizeof(wsk_int), 0);
+        wsk_array* a = source.value;
+        for (int i = 0; i < a->length; i++) {
+            if (__wsk__arr_elem_eq(a, i, need)) {
+                wsk_int v = wsk_int_new(i);
+                wsk_array_push_int(out, v);
+            }
+        }
+        if (out->length == 0) { wsk_array_free(out); return WSK_NULL_arr; }
+        return wsk_arr_new(out);
+    ~~~
+	return null
+}
+
+arr make(...elems) {
+	arr out = elems
+	return out
+}
+
+arr &pop(arr &source, int pos) {
+    includeC ~~~
+        if (!pos.__is_null && !source->__is_null && source->value) {
+            __wsk__arr_remove_at(source->value, pos.value, 1);
+        }
+        return source;
+    ~~~
+	return source
+}
+
+arr &erase(arr &source, int pos) {
+    includeC ~~~
+        if (!pos.__is_null && !source->__is_null && source->value) {
+            __wsk__arr_remove_at(source->value, pos.value, 0);
+        }
+        return source;
+    ~~~
+	return source
+}
+
+arr &push(arr &source, any elem, int pos) {
+    includeC ~~~
+        if (elem.type != 6 && !pos.__is_null && !source->__is_null && source->value) {
+            wsk_array* a = source->value;
+            int i = pos.value;
+            if (i < 0) i = 0;
+            if (i > a->length) i = a->length;
+            __wsk__arr_check(a, elem);
+            __wsk__arr_insert_any(a, i, elem);
+        }
+        return source;
+    ~~~
+	return source
+}
+
+arr &pushEnd(arr &source, any elem) {
+    includeC ~~~
+        if (elem.type != 6 && !source->__is_null && source->value) {
+            wsk_array* a = source->value;
+            __wsk__arr_check(a, elem);
+            __wsk__arr_insert_any(a, a->length, elem);
+        }
+        return source;
+    ~~~
+	return source
+}
+
+arr &pushStart(arr &source, any elem) {
+    includeC ~~~
+        if (elem.type != 6 && !source->__is_null && source->value) {
+            wsk_array* a = source->value;
+            __wsk__arr_check(a, elem);
+            __wsk__arr_insert_any(a, 0, elem);
+        }
+        return source;
+    ~~~
+	return source
+}
+
+arr &replace(arr &source, any need, any val) {
+    includeC ~~~
+        if (need.type != 6 && val.type != 6 && !source->__is_null && source->value) {
+            wsk_array* a = source->value;
+            for (int i = 0; i < a->length; i++) {
+                if (__wsk__arr_elem_eq(a, i, need)) {
+                    __wsk__arr_check(a, val);
+                    __wsk__arr_set_any(a, i, val);
+                    break;
+                }
+            }
+        }
+        return source;
+    ~~~
+	return source
+}
+
+arr &replaceAll(arr &source, any need, any val) {
+    includeC ~~~
+        if (need.type != 6 && val.type != 6 && !source->__is_null && source->value) {
+            wsk_array* a = source->value;
+            for (int i = 0; i < a->length; i++) {
+                if (__wsk__arr_elem_eq(a, i, need)) {
+                    __wsk__arr_check(a, val);
+                    __wsk__arr_set_any(a, i, val);
+                }
+            }
+        }
+        return source;
+    ~~~
+	return source
+}
+
+arr &set(arr &source, int pos, any val) {
+    includeC ~~~
+        if (!pos.__is_null && val.type != 6 && !source->__is_null && source->value) {
+            wsk_array* a = source->value;
+            if (pos.value >= 0 && pos.value < a->length) {
+                __wsk__arr_check(a, val);
+                __wsk__arr_set_any(a, pos.value, val);
+            }
+        }
+        return source;
+    ~~~
+	return source
+}
+
+bool has(arr source, any elem) {
+    includeC ~~~
+        if (source.__is_null || !source.value) return wsk_bool_new(0);
+        wsk_array* a = source.value;
+        for (int i = 0; i < a->length; i++) {
+            if (__wsk__arr_elem_eq(a, i, elem)) return wsk_bool_new(1);
+        }
+        return wsk_bool_new(0);
+    ~~~
+	return false
+}

@@ -26,10 +26,11 @@ type SemanticAnalyzer struct {
 	ClassTypes       map[string]*front.ClassDecl
 	ObjectOrigin     map[string]string
 	RefVars          map[string]bool
-	RefTargets       map[string]*RefTarget // имя &-переменной → конечная цель
-	GlobalRefTargets map[string]*RefTarget // глобальные &-переменные
-	refReadOK        int                   // >0: ссылка легальна в этой позиции
-	skipRefGuard     bool                  // одноразовый пропуск проверки верхнего узла
+	RefTargets       map[string]*RefTarget    // имя &-переменной → конечная цель
+	GlobalRefTargets map[string]*RefTarget    // глобальные &-переменные
+	refReadOK        int                      // >0: ссылка легальна в этой позиции
+	skipRefGuard     bool                     // одноразовый пропуск проверки верхнего узла
+	refCallCheck     map[*front.Function]bool // защита от рекурсии в refCallOutlives
 	CurrentObject    *front.ObjectDecl
 	CurrentClass     *front.ClassDecl
 	EnumTypes        map[string]*front.EnumDecl // имя enum → decl
@@ -522,7 +523,10 @@ func (sa *SemanticAnalyzer) analyzeFunction(fn *front.Function) {
 		sa.CurrentScope.Define(param.Name, SYM_VARIABLE, param.Type, false)
 		if param.IsRef {
 			sa.RefVars[param.Name] = true
-			sa.RefTargets[param.Name] = &RefTarget{Type: param.Type, Root: param.Name}
+			// &-параметр указывает в память вызывающего (его локал/глобал/объект).
+			// Эта память переживает текущий вызов, поэтому 'return source' из
+			// функции с '&'-возвратом легален.
+			sa.RefTargets[param.Name] = &RefTarget{Type: param.Type, Root: param.Name, Global: true}
 		}
 	}
 
@@ -1897,7 +1901,7 @@ func (sa *SemanticAnalyzer) checkCallArgType(idx int, arg front.Node, param *fro
 				got = sa.getNodeType(a)
 			}
 		}
-		if got != "" || (arg != nil && sa.isRefExpr(arg)) {
+		if got != "" || sa.isRefExpr(arg) {
 			if !sa.refTypeAccepts(param.Type, got) {
 				sa.addError("1520",
 					fmt.Sprintf("Argument %d type mismatch: expected '%s', got '%s'", idx+1, param.Type, got),
@@ -1905,8 +1909,37 @@ func (sa *SemanticAnalyzer) checkCallArgType(idx int, arg front.Node, param *fro
 			}
 			return
 		}
-		sa.addError("1592",
-			fmt.Sprintf("Argument %d: parameter '%s' is a reference — pass '&value' or an existing reference", idx+1, param.Name),
+		// Без '&': передаётся КОПИЯ. Функция выполнится, оригинал не изменится.
+		argType := sa.getNodeType(arg)
+		if utils.IsUnionType(param.Type) {
+			if argType == "void" {
+				sa.addError("1552", fmt.Sprintf("Cannot pass null to union parameter %d", idx+1),
+					arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
+				return
+			}
+			if !utils.IsTypeInUnion(param.Type, argType) && argType != "" {
+				sa.addError("0612",
+					fmt.Sprintf("Argument %d: type '%s' is not in union '%s'", idx+1, argType, param.Type),
+					arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
+			}
+		} else if argType == "void" && param.Type == "any" {
+			sa.addError("1552", fmt.Sprintf("Cannot pass null to 'any' parameter %d", idx+1),
+				arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
+			return
+		} else if utils.IsArrayType(param.Type) && utils.IsArrayType(argType) {
+			if !sa.arrayArgCompatible(param.Type, argType) {
+				sa.addError("1520",
+					fmt.Sprintf("Argument %d type mismatch: expected '%s', got '%s'", idx+1, param.Type, argType),
+					arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
+			}
+		} else if argType != param.Type && argType != "" && param.Type != "any" {
+			sa.addError("1520",
+				fmt.Sprintf("Argument %d type mismatch: expected '%s', got '%s'", idx+1, param.Type, argType),
+				arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
+		}
+		errors.NewWarning("2007",
+			fmt.Sprintf("Argument %d: parameter '%s' is a reference — a copy is passed, the original will not be modified (use '&')",
+				idx+1, param.Name),
 			arg.GetLine(), arg.GetColumn(), sa.CurrentFile)
 		return
 	}
@@ -1978,14 +2011,12 @@ func (sa *SemanticAnalyzer) analyzeCallArgs(
 			callLine, callCol, sa.CurrentFile)
 		return false
 	}
-
 	for i := 0; i < normalParams; i++ {
 		param := targetFunc.Params[i]
 		var arg front.Node
 		if i < len(args) {
 			arg = args[i]
 		}
-
 		if isUnderscorePlaceholder(arg) {
 			if !param.HasDefault() {
 				sa.addError("1538",
@@ -2004,16 +2035,14 @@ func (sa *SemanticAnalyzer) analyzeCallArgs(
 			}
 			continue
 		}
-		if param.IsRef {
-			// Аргумент &-параметра — цель ссылки, а не значение:
-			// 'this', готовые ссылки и '&x' здесь легальны.
+		if param.IsRef && sa.isRefPassArg(arg) {
+			// Настоящая ссылка: this / '&x' / &-переменная легальны как цель.
 			sa.analyzeRefOperand(arg)
 		} else {
 			sa.analyzeNode(arg)
 		}
 		sa.checkCallArgType(i, arg, param)
 	}
-
 	if variadicParamIdx >= 0 {
 		for j := normalParams; j < len(args); j++ {
 			arg := args[j]

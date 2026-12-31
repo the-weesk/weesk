@@ -3132,10 +3132,6 @@ func (p *Pipeline) processCall(call *front.CallExpr, irFn *IRFunction) {
 			} else {
 				argExpr = param.DefaultValue
 			}
-			if argExpr == nil {
-				args = append(args, p.zeroOf(param.Type, irFn))
-				continue
-			}
 			args = append(args, p.argForParam(argExpr, param, irFn))
 		}
 	} else {
@@ -5417,10 +5413,6 @@ func (p *Pipeline) buildMethodArgs(call *front.CallExpr, methodFn *front.Functio
 			}
 		} else {
 			argExpr = param.DefaultValue
-		}
-		if argExpr == nil {
-			args = append(args, p.zeroOf(param.Type, irFn))
-			continue
 		}
 		args = append(args, p.argForParam(argExpr, param, irFn))
 	}

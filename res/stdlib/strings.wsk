@@ -1,0 +1,819 @@
+/* ------------------------------------
+              std/strings
+    ---------------------------------
+      SPDX-License-Identifier: MIT
+      Copyrights (c) 2026 iamtowvee
+  ------------------------------------- */
+
+includeC ~~~
+/* ================= UTF-8 хелперы ================= */
+
+static int __wsk__str_dec(const char* s, int len, int i, unsigned int* cp) {
+    unsigned char c = (unsigned char)s[i];
+    if (c < 0x80) { *cp = c; return 1; }
+    if ((c & 0xE0) == 0xC0 && i + 1 < len) {
+        *cp = ((unsigned)(c & 0x1F) << 6) | (unsigned)(s[i+1] & 0x3F); return 2;
+    }
+    if ((c & 0xF0) == 0xE0 && i + 2 < len) {
+        *cp = ((unsigned)(c & 0x0F) << 12) | ((unsigned)(s[i+1] & 0x3F) << 6)
+            | (unsigned)(s[i+2] & 0x3F); return 3;
+    }
+    if ((c & 0xF8) == 0xF0 && i + 3 < len) {
+        *cp = ((unsigned)(c & 0x07) << 18) | ((unsigned)(s[i+1] & 0x3F) << 12)
+            | ((unsigned)(s[i+2] & 0x3F) << 6) | (unsigned)(s[i+3] & 0x3F); return 4;
+    }
+    *cp = c; return 1;
+}
+
+/* число кодпоинтов в первых nbytes байтах */
+static int __wsk__str_cpn(const char* s, int nbytes) {
+    int i = 0, n = 0;
+    while (i < nbytes) { unsigned int cp; i += __wsk__str_dec(s, nbytes, i, &cp); n++; }
+    return n;
+}
+
+/* байтовое смещение кодпоинта cp (clamp) */
+static int __wsk__str_cpb(const char* s, int len, int cp) {
+    if (cp <= 0) return 0;
+    int i = 0, n = 0;
+    while (i < len && n < cp) { unsigned int c; i += __wsk__str_dec(s, len, i, &c); n++; }
+    return i;
+}
+
+/* растущий строковый буфер */
+typedef struct { char* p; size_t n, cap; } WskStrBuf;
+static void __wsk__sb_init(WskStrBuf* b) {
+    b->cap = 64; b->n = 0;
+    b->p = (char*)malloc(b->cap); b->p[0] = '\0';
+}
+static void __wsk__sb_add(WskStrBuf* b, const char* s, size_t n) {
+    if (n == 0) return;
+    if (b->n + n + 1 > b->cap) {
+        while (b->n + n + 1 > b->cap) b->cap *= 2;
+        b->p = (char*)realloc(b->p, b->cap);
+    }
+    memcpy(b->p + b->n, s, n);
+    b->n += n;
+    b->p[b->n] = '\0';
+}
+
+/* ================= компактный regex (Pike VM) ================= */
+
+enum {
+    WSK_RE_CHAR = 1, WSK_RE_ANY, WSK_RE_CLASS,
+    WSK_RE_SPLIT, WSK_RE_JMP, WSK_RE_MATCH,
+    WSK_RE_BOL, WSK_RE_EOL
+};
+
+typedef struct {
+    int op;
+    unsigned int ch;      /* CHAR: кодпоинт; CLASS: флаг инверсии */
+    int x, y;
+    unsigned char cls[32];
+} WskReIns;
+
+typedef struct { WskReIns* p; int n, cap; int err; } WskReProg;
+
+static WskReIns __wsk__re_ins(int op) {
+    WskReIns in; memset(&in, 0, sizeof(in)); in.op = op; return in;
+}
+static void __wsk__re_put(WskReProg* g, WskReIns in) {
+    if (g->err) return;
+    if (g->n >= g->cap) { g->err = 1; return; }
+    g->p[g->n++] = in;
+}
+/* вставить слот at, сдвинув код и все переходы */
+static void __wsk__re_shift(WskReProg* g, int at) {
+    if (g->err || g->n >= g->cap) { g->err = 1; return; }
+    memmove(&g->p[at + 1], &g->p[at], (size_t)(g->n - at) * sizeof(WskReIns));
+    g->n++;
+    for (int k = 0; k < g->n; k++) {
+        int op = g->p[k].op;
+        if (op == WSK_RE_SPLIT || op == WSK_RE_JMP || op == WSK_RE_BOL || op == WSK_RE_EOL) {
+            if (g->p[k].x >= at) g->p[k].x++;
+            if ((op == WSK_RE_SPLIT || op == WSK_RE_JMP) && g->p[k].y >= at) g->p[k].y++;
+        }
+    }
+}
+
+static void __wsk__re_set(unsigned char* bm, unsigned int c) {
+    if (c < 256) bm[c >> 3] |= (unsigned char)(1u << (c & 7));
+}
+static void __wsk__re_setrange(unsigned char* bm, unsigned int a, unsigned int b) {
+    for (unsigned int c = a; c <= b && c < 256; c++) __wsk__re_set(bm, c);
+}
+static void __wsk__re_setclass(unsigned char* bm, char kind) {
+    switch (kind) {
+    case 'd': __wsk__re_setrange(bm, '0', '9'); break;
+    case 'w': __wsk__re_setrange(bm, 'a', 'z'); __wsk__re_setrange(bm, 'A', 'Z');
+              __wsk__re_setrange(bm, '0', '9'); __wsk__re_set(bm, '_'); break;
+    case 's': __wsk__re_set(bm, ' '); __wsk__re_set(bm, '\t'); __wsk__re_set(bm, '\r');
+              __wsk__re_set(bm, '\n'); __wsk__re_set(bm, '\f'); __wsk__re_set(bm, '\v'); break;
+    case 'D': case 'W': case 'S': {
+        unsigned char tmp[32]; memset(tmp, 0, 32);
+        __wsk__re_setclass(tmp, (char)(kind | 32));
+        for (int i = 0; i < 32; i++) bm[i] |= (unsigned char)~tmp[i];
+        break;
+    }
+    }
+}
+static unsigned int __wsk__re_esc(char c) {
+    switch (c) {
+    case 'n': return '\n'; case 'r': return '\r'; case 't': return '\t';
+    case 'f': return '\f'; case 'v': return '\v'; case '0': return 0;
+    }
+    return (unsigned char)c;
+}
+
+static void __wsk__re_alt(WskReProg* g, const char* pat, int* pos, int limit, int depth);
+
+static void __wsk__re_atom(WskReProg* g, const char* pat, int* pos, int limit, int depth) {
+    if (depth > 32 || *pos >= limit) { g->err = 1; return; }
+    char c = pat[*pos];
+    if (c == '(') {
+        (*pos)++;
+        __wsk__re_alt(g, pat, pos, limit, depth + 1);
+        if (*pos >= limit || pat[*pos] != ')') { g->err = 1; return; }
+        (*pos)++;
+        return;
+    }
+    if (c == '[') {
+        (*pos)++;
+        WskReIns in = __wsk__re_ins(WSK_RE_CLASS);
+        int neg = 0;
+        if (*pos < limit && pat[*pos] == '^') { neg = 1; (*pos)++; }
+        int first = 1;
+        while (*pos < limit && (pat[*pos] != ']' || first)) {
+            first = 0;
+            unsigned int lo;
+            if (pat[*pos] == '\\' && *pos + 1 < limit) {
+                (*pos)++;
+                char e = pat[*pos];
+                if (e=='d'||e=='D'||e=='w'||e=='W'||e=='s'||e=='S') {
+                    __wsk__re_setclass(in.cls, e); (*pos)++; continue;
+                }
+                lo = __wsk__re_esc(e); (*pos)++;
+            } else {
+                unsigned int cp; int adv = __wsk__str_dec(pat, limit, *pos, &cp);
+                lo = cp; *pos += adv;
+            }
+            if (*pos + 1 < limit && pat[*pos] == '-' && pat[*pos+1] != ']') {
+                (*pos)++;
+                unsigned int hi;
+                if (pat[*pos] == '\\' && *pos + 1 < limit) {
+                    (*pos)++; hi = __wsk__re_esc(pat[*pos]); (*pos)++;
+                } else {
+                    unsigned int cp; int adv = __wsk__str_dec(pat, limit, *pos, &cp);
+                    hi = cp; *pos += adv;
+                }
+                if (hi < lo) { g->err = 1; return; }
+                __wsk__re_setrange(in.cls, lo, hi);
+            } else {
+                __wsk__re_set(in.cls, lo);
+            }
+        }
+        if (*pos >= limit) { g->err = 1; return; }
+        (*pos)++;
+        if (neg) { for (int k = 0; k < 32; k++) in.cls[k] = (unsigned char)~in.cls[k]; }
+        in.ch = (unsigned int)neg;
+        __wsk__re_put(g, in);
+        return;
+    }
+    if (c == '.') { (*pos)++; __wsk__re_put(g, __wsk__re_ins(WSK_RE_ANY)); return; }
+    if (c == '^') { (*pos)++; WskReIns in = __wsk__re_ins(WSK_RE_BOL); in.x = g->n + 1; __wsk__re_put(g, in); return; }
+    if (c == '$') { (*pos)++; WskReIns in = __wsk__re_ins(WSK_RE_EOL); in.x = g->n + 1; __wsk__re_put(g, in); return; }
+    if (c == '*' || c == '+' || c == '?') { g->err = 1; return; }
+    if (c == '\\') {
+        (*pos)++;
+        if (*pos >= limit) { g->err = 1; return; }
+        char e = pat[*pos];
+        if (e=='d'||e=='D'||e=='w'||e=='W'||e=='s'||e=='S') {
+            WskReIns in = __wsk__re_ins(WSK_RE_CLASS);
+            __wsk__re_setclass(in.cls, e);
+            in.ch = (unsigned int)(e=='D'||e=='W'||e=='S');
+            (*pos)++;
+            __wsk__re_put(g, in);
+            return;
+        }
+        WskReIns in = __wsk__re_ins(WSK_RE_CHAR);
+        in.ch = __wsk__re_esc(e);
+        (*pos)++;
+        __wsk__re_put(g, in);
+        return;
+    }
+    unsigned int cp; int adv = __wsk__str_dec(pat, limit, *pos, &cp);
+    *pos += adv;
+    WskReIns in = __wsk__re_ins(WSK_RE_CHAR);
+    in.ch = cp;
+    __wsk__re_put(g, in);
+}
+
+static void __wsk__re_concat(WskReProg* g, const char* pat, int* pos, int limit, int depth) {
+    while (*pos < limit && !g->err) {
+        int as = g->n;
+        __wsk__re_atom(g, pat, pos, limit, depth);
+        if (g->err || *pos >= limit) return;
+        char q = pat[*pos];
+        if (q != '*' && q != '+' && q != '?') continue;
+        (*pos)++;
+        int lazy = (*pos < limit && pat[*pos] == '?');
+        if (lazy) (*pos)++;
+        if (q == '+') {
+            WskReIns sp = __wsk__re_ins(WSK_RE_SPLIT);
+            sp.x = lazy ? g->n + 1 : as;
+            sp.y = lazy ? as : g->n + 1;
+            __wsk__re_put(g, sp);
+        } else {
+            __wsk__re_shift(g, as);
+            if (g->err) return;
+            if (q == '*') {
+                WskReIns jp = __wsk__re_ins(WSK_RE_JMP);
+                jp.x = as;
+                __wsk__re_put(g, jp);
+                WskReIns sp = __wsk__re_ins(WSK_RE_SPLIT);
+                sp.x = lazy ? g->n : as + 1;
+                sp.y = lazy ? as + 1 : g->n;
+                g->p[as] = sp;
+            } else {
+                WskReIns sp = __wsk__re_ins(WSK_RE_SPLIT);
+                sp.x = lazy ? g->n : as + 1;
+                sp.y = lazy ? as + 1 : g->n;
+                g->p[as] = sp;
+            }
+        }
+    }
+}
+
+static void __wsk__re_alt(WskReProg* g, const char* pat, int* pos, int limit, int depth) {
+    if (depth > 32) { g->err = 1; return; }
+    int pipes[64]; int np = 0;
+    int i = *pos, d = 0, incls = 0;
+    while (i < limit) {
+        char c = pat[i];
+        if (c == '\\') { i += 2; continue; }
+        if (incls) { if (c == ']') incls = 0; i++; continue; }
+        if (c == '[') { incls = 1; i++; continue; }
+        if (c == '(') { d++; i++; continue; }
+        if (c == ')') { if (d == 0) break; d--; i++; continue; }
+        if (c == '|' && d == 0) {
+            if (np >= 64) { g->err = 1; return; }
+            pipes[np++] = i; i++; continue;
+        }
+        i++;
+    }
+    int end = i;
+    if (np == 0) {
+        __wsk__re_concat(g, pat, pos, end, depth);
+        *pos = end;
+        return;
+    }
+    int jmps[64]; int nj = 0;
+    int segStart = *pos;
+    for (int k = 0; k <= np && !g->err; k++) {
+        int segEnd = (k < np) ? pipes[k] : end;
+        if (k < np) {
+            WskReIns sp = __wsk__re_ins(WSK_RE_SPLIT);
+            int spAt = g->n;
+            sp.x = g->n + 1;
+            __wsk__re_put(g, sp);
+            int sub = segStart;
+            __wsk__re_concat(g, pat, &sub, segEnd, depth);
+            int jpAt = g->n;
+            __wsk__re_put(g, __wsk__re_ins(WSK_RE_JMP));
+            jmps[nj++] = jpAt;
+            g->p[spAt].y = g->n;
+            segStart = segEnd + 1;
+        } else {
+            int sub = segStart;
+            __wsk__re_concat(g, pat, &sub, segEnd, depth);
+        }
+    }
+    int fin = g->n;
+    for (int k = 0; k < nj; k++) g->p[jmps[k]].x = fin;
+    *pos = end;
+}
+
+static int __wsk__re_compile(WskReProg* g, const char* pat) {
+    int len = (int)strlen(pat);
+    g->cap = 16 * len + 64;
+    g->p = (WskReIns*)malloc((size_t)g->cap * sizeof(WskReIns));
+    g->n = 0; g->err = 0;
+    int pos = 0;
+    __wsk__re_alt(g, pat, &pos, len, 0);
+    if (!g->err && pos != len) g->err = 1;
+    __wsk__re_put(g, __wsk__re_ins(WSK_RE_MATCH));
+    return !g->err;
+}
+
+static void __wsk__re_add(WskReProg* g, int* list, int* n, unsigned char* in,
+                          int pc, const char* text, int tlen, int pos) {
+    if (pc < 0 || pc >= g->n || in[pc]) return;
+    in[pc] = 1;
+    WskReIns* p = &g->p[pc];
+    switch (p->op) {
+    case WSK_RE_JMP:
+        __wsk__re_add(g, list, n, in, p->x, text, tlen, pos); return;
+    case WSK_RE_SPLIT:
+        __wsk__re_add(g, list, n, in, p->x, text, tlen, pos);
+        __wsk__re_add(g, list, n, in, p->y, text, tlen, pos); return;
+    case WSK_RE_BOL:
+        if (pos == 0) __wsk__re_add(g, list, n, in, p->x, text, tlen, pos);
+        return;
+    case WSK_RE_EOL:
+        if (pos == tlen) __wsk__re_add(g, list, n, in, p->x, text, tlen, pos);
+        return;
+    default:
+        list[(*n)++] = pc;
+    }
+}
+
+/* leftmost-first матч с фиксированного старта; конец в байтах или -1 */
+static int __wsk__re_exec(WskReProg* g, const char* text, int tlen, int from) {
+    int np = g->n;
+    int* cl = (int*)malloc((size_t)np * sizeof(int));
+    int* nl = (int*)malloc((size_t)np * sizeof(int));
+    unsigned char* cin = (unsigned char*)malloc((size_t)np);
+    unsigned char* nin = (unsigned char*)malloc((size_t)np);
+    int cn = 0, nn = 0, matched = -1;
+    memset(cin, 0, (size_t)np);
+    __wsk__re_add(g, cl, &cn, cin, 0, text, tlen, from);
+    int pos = from;
+    while (cn > 0) {
+        unsigned int cp = 0; int adv = 0;
+        if (pos < tlen) adv = __wsk__str_dec(text, tlen, pos, &cp);
+        memset(nin, 0, (size_t)np);
+        nn = 0;
+        int cut = 0;
+        for (int k = 0; k < cn; k++) {
+            WskReIns* p = &g->p[cl[k]];
+            int ok = 0;
+            switch (p->op) {
+            case WSK_RE_CHAR: ok = (adv > 0 && cp == p->ch); break;
+            case WSK_RE_ANY:  ok = (adv > 0); break;
+            case WSK_RE_CLASS:
+                if (adv > 0) {
+                    if (cp < 256) ok = (p->cls[cp >> 3] >> (cp & 7)) & 1;
+                    else ok = (p->ch != 0);
+                }
+                break;
+            case WSK_RE_MATCH:
+                matched = pos; cut = 1; break;
+            }
+            if (cut) break;
+            if (ok) __wsk__re_add(g, nl, &nn, nin, cl[k] + 1, text, tlen, pos + adv);
+        }
+        if (nn == 0 || adv == 0) break;
+        { int* t1 = cl; cl = nl; nl = t1; }
+        { unsigned char* t2 = cin; cin = nin; nin = t2; }
+        cn = nn;
+        pos += adv;
+    }
+    free(cl); free(nl); free(cin); free(nin);
+    return matched;
+}
+
+/* поиск с from; возвращает байтовый старт или -1, *endOut — байтовый конец */
+static int __wsk__re_search(WskReProg* g, const char* text, int tlen, int from, int* endOut) {
+    int s = from;
+    while (s <= tlen) {
+        int e = __wsk__re_exec(g, text, tlen, s);
+        if (e >= 0) { *endOut = e; return s; }
+        if (s >= tlen) break;
+        unsigned int cp; s += __wsk__str_dec(text, tlen, s, &cp);
+    }
+    return -1;
+}
+
+/* ================= операции ================= */
+
+static wsk_arr __wsk__str_pair(int cstart, int cend) {
+    wsk_array* a = wsk_array_new(sizeof(wsk_int), 0);
+    wsk_int v0 = wsk_int_new(cstart);
+    wsk_int v1 = wsk_int_new(cend);
+    wsk_array_push_int(a, v0);
+    wsk_array_push_int(a, v1);
+    return wsk_arr_new(a);
+}
+
+static void __wsk__str_replace(wsk_string* s, const char* pat, const char* rep, int all) {
+    if (s->__is_null || !s->value || !pat || !pat[0]) return;
+    if (!rep) rep = "";
+    size_t plen = strlen(pat), rlen = strlen(rep);
+    int slen = (int)strlen(s->value);
+    WskStrBuf b; __wsk__sb_init(&b);
+    int off = 0, count = 0;
+    const char* hit;
+    while ((hit = strstr(s->value + off, pat)) != NULL) {
+        int bs = (int)(hit - s->value);
+        __wsk__sb_add(&b, s->value + off, (size_t)(bs - off));
+        __wsk__sb_add(&b, rep, rlen);
+        count++;
+        off = bs + (int)plen;
+        if (!all) break;
+    }
+    if (count == 0) { free(b.p); return; }
+    __wsk__sb_add(&b, s->value + off, (size_t)(slen - off));
+    free(s->value);
+    s->value = b.p;
+    s->__is_null = 0;
+}
+
+static void __wsk__str_re_replace(wsk_string* s, const char* pat, const char* rep, int all) {
+    if (s->__is_null || !s->value || !pat || !pat[0]) return;
+    if (!rep) rep = "";
+    WskReProg g;
+    if (!__wsk__re_compile(&g, pat)) { free(g.p); return; }
+    int slen = (int)strlen(s->value);
+    WskStrBuf b; __wsk__sb_init(&b);
+    int off = 0, count = 0;
+    while (off <= slen) {
+        int be; int bs = __wsk__re_search(&g, s->value, slen, off, &be);
+        if (bs < 0) break;
+        __wsk__sb_add(&b, s->value + off, (size_t)(bs - off));
+        __wsk__sb_add(&b, rep, strlen(rep));
+        count++;
+        if (be == bs) {
+            if (bs >= slen) { off = slen + 1; break; }
+            unsigned int cp; int adv = __wsk__str_dec(s->value, slen, bs, &cp);
+            __wsk__sb_add(&b, s->value + bs, (size_t)adv);
+            off = bs + adv;
+        } else {
+            off = be;
+        }
+        if (!all) break;
+    }
+    free(g.p);
+    if (count == 0) { free(b.p); return; }
+    if (off <= slen) __wsk__sb_add(&b, s->value + off, (size_t)(slen - off));
+    free(s->value);
+    s->value = b.p;
+    s->__is_null = 0;
+}
+
+/* mode: 0 lower, 1 upper, 2 capital case, 3 normalize */
+static wsk_string __wsk__str_mapcase(wsk_string s, int mode) {
+    if (s.__is_null || !s.value) return WSK_NULL_string;
+    int len = (int)strlen(s.value);
+    char* b = (char*)malloc((size_t)len + 1);
+    memcpy(b, s.value, (size_t)len);
+    b[len] = '\0';
+    if (mode == 0) {
+        for (int i = 0; i < len; i++) b[i] = (char)tolower((unsigned char)b[i]);
+    } else if (mode == 1) {
+        for (int i = 0; i < len; i++) b[i] = (char)toupper((unsigned char)b[i]);
+    } else if (mode == 2) {
+        for (int i = 0; i < len; i++) b[i] = (char)tolower((unsigned char)b[i]);
+        int cap = 1;
+        for (int i = 0; i < len; i++) {
+            unsigned char c = (unsigned char)b[i];
+            if (isspace(c)) { cap = 1; continue; }
+            if (cap && isalpha(c)) b[i] = (char)toupper(c);
+            cap = 0;
+        }
+    } else {
+        for (int i = 0; i < len; i++) b[i] = (char)tolower((unsigned char)b[i]);
+        int cap = 1, dot = 0;
+        for (int i = 0; i < len; i++) {
+            unsigned char c = (unsigned char)b[i];
+            if (cap && isalpha(c)) { b[i] = (char)toupper(c); cap = 0; dot = 0; continue; }
+            if (c == '.') { dot = 1; continue; }
+            if (dot && c == ' ') { cap = 1; dot = 0; continue; }
+            if (dot) dot = 0;
+        }
+    }
+    return wsk_string_new_take(b);
+}
+~~~
+
+string &replace(string &source, string pattern, string text) {
+    includeC ~~~
+        __wsk__str_replace(source,
+            (pattern.__is_null || !pattern.value) ? NULL : pattern.value,
+            (text.__is_null || !text.value) ? "" : text.value, 0);
+        return source;
+    ~~~
+	return source
+}
+
+string &replaceAll(string &source, string pattern, string text) {
+    includeC ~~~
+        __wsk__str_replace(source,
+            (pattern.__is_null || !pattern.value) ? NULL : pattern.value,
+            (text.__is_null || !text.value) ? "" : text.value, 1);
+        return source;
+    ~~~
+	return source
+}
+
+string &replaceWR(string &source, string pattern, string text) {
+    includeC ~~~
+        __wsk__str_re_replace(source,
+            (pattern.__is_null || !pattern.value) ? NULL : pattern.value,
+            (text.__is_null || !text.value) ? "" : text.value, 0);
+        return source;
+    ~~~
+	return source
+}
+
+string &replaceWRAll(string &source, string pattern, string text) {
+    includeC ~~~
+        __wsk__str_re_replace(source,
+            (pattern.__is_null || !pattern.value) ? NULL : pattern.value,
+            (text.__is_null || !text.value) ? "" : text.value, 1);
+        return source;
+    ~~~
+	return source
+}
+
+arr[int] find(string source, string pattern) {
+    includeC ~~~
+        if (source.__is_null || pattern.__is_null || !source.value ||
+            !pattern.value || !pattern.value[0]) return WSK_NULL_arr;
+        const char* hit = strstr(source.value, pattern.value);
+        if (!hit) return WSK_NULL_arr;
+        int bs = (int)(hit - source.value);
+        int be = bs + (int)strlen(pattern.value);
+        return __wsk__str_pair(__wsk__str_cpn(source.value, bs),
+                               __wsk__str_cpn(source.value, be));
+    ~~~
+	return null
+}
+
+arr[arr[int]] findAll(string source, string pattern) {
+    includeC ~~~
+        if (source.__is_null || pattern.__is_null || !source.value ||
+            !pattern.value || !pattern.value[0]) return WSK_NULL_arr;
+        int slen = (int)strlen(source.value);
+        int plen = (int)strlen(pattern.value);
+        wsk_array* out = wsk_array_new(sizeof(wsk_arr), 6);
+        int off = 0;
+        const char* hit;
+        while (off <= slen && (hit = strstr(source.value + off, pattern.value)) != NULL) {
+            int bs = (int)(hit - source.value);
+            int be = bs + plen;
+            wsk_arr pair = __wsk__str_pair(__wsk__str_cpn(source.value, bs),
+                                           __wsk__str_cpn(source.value, be));
+            wsk_array_push_arr(out, pair);
+            wsk_array_deep_free(pair.value);
+            off = be;
+        }
+        if (out->length == 0) { wsk_array_free(out); return WSK_NULL_arr; }
+        return wsk_arr_new(out);
+    ~~~
+	return null
+}
+
+arr[int] findWR(string source, string pattern) {
+    includeC ~~~
+        if (source.__is_null || pattern.__is_null || !source.value ||
+            !pattern.value || !pattern.value[0]) return WSK_NULL_arr;
+        WskReProg g;
+        if (!__wsk__re_compile(&g, pattern.value)) { free(g.p); return WSK_NULL_arr; }
+        int be; int bs = __wsk__re_search(&g, source.value, (int)strlen(source.value), 0, &be);
+        free(g.p);
+        if (bs < 0) return WSK_NULL_arr;
+        return __wsk__str_pair(__wsk__str_cpn(source.value, bs),
+                               __wsk__str_cpn(source.value, be));
+    ~~~
+	return null
+}
+
+arr[arr[int]] findWRAll(string source, string pattern) {
+    includeC ~~~
+        if (source.__is_null || pattern.__is_null || !source.value ||
+            !pattern.value || !pattern.value[0]) return WSK_NULL_arr;
+        WskReProg g;
+        if (!__wsk__re_compile(&g, pattern.value)) { free(g.p); return WSK_NULL_arr; }
+        int slen = (int)strlen(source.value);
+        wsk_array* out = wsk_array_new(sizeof(wsk_arr), 6);
+        int off = 0;
+        while (off <= slen) {
+            int be; int bs = __wsk__re_search(&g, source.value, slen, off, &be);
+            if (bs < 0) break;
+            wsk_arr pair = __wsk__str_pair(__wsk__str_cpn(source.value, bs),
+                                           __wsk__str_cpn(source.value, be));
+            wsk_array_push_arr(out, pair);
+            wsk_array_deep_free(pair.value);
+            if (be == bs) {
+                if (bs >= slen) break;
+                unsigned int cp; off = bs + __wsk__str_dec(source.value, slen, bs, &cp);
+            } else {
+                off = be;
+            }
+        }
+        free(g.p);
+        if (out->length == 0) { wsk_array_free(out); return WSK_NULL_arr; }
+        return wsk_arr_new(out);
+    ~~~
+	return null
+}
+
+bool has(string source, string pattern) {
+    includeC ~~~
+        if (source.__is_null || pattern.__is_null || !source.value || !pattern.value)
+            return wsk_bool_new(0);
+        return wsk_bool_new(strstr(source.value, pattern.value) != NULL);
+    ~~~
+	return false
+}
+
+string &set(string &source, arr[int] pos, string text) {
+    includeC ~~~
+        if (!source->__is_null && source->value &&
+            !pos.__is_null && pos.value && pos.value->elem_type == 0 &&
+            pos.value->length >= 2) {
+            wsk_int a = *(wsk_int*)wsk_array_get(pos.value, 0);
+            wsk_int b = *(wsk_int*)wsk_array_get(pos.value, 1);
+            if (!a.__is_null && !b.__is_null) {
+                int len = (int)strlen(source->value);
+                int clen = __wsk__str_cpn(source->value, len);
+                int p0 = a.value, p1 = b.value;
+                if (p0 < 0) p0 = 0;
+                if (p1 > clen) p1 = clen;
+                if (p0 <= p1 && p0 <= clen) {
+                    int bs = __wsk__str_cpb(source->value, len, p0);
+                    int be = __wsk__str_cpb(source->value, len, p1);
+                    const char* t = (text.__is_null || !text.value) ? "" : text.value;
+                    WskStrBuf sb; __wsk__sb_init(&sb);
+                    __wsk__sb_add(&sb, source->value, (size_t)bs);
+                    __wsk__sb_add(&sb, t, strlen(t));
+                    __wsk__sb_add(&sb, source->value + be, (size_t)(len - be));
+                    free(source->value);
+                    source->value = sb.p;
+                    source->__is_null = 0;
+                }
+            }
+        }
+        return source;
+    ~~~
+	return source
+}
+
+int len(string source) {
+	return source.length
+}
+
+int bytes(string source) {
+    includeC ~~~
+        if (source.__is_null) return WSK_NULL_int;
+        return wsk_int_new((int)strlen(source.value));
+    ~~~
+	return null
+}
+
+arr[string] split(string source, int pos) {
+    includeC ~~~
+        if (source.__is_null || !source.value || pos.__is_null) return WSK_NULL_arr;
+        int len = (int)strlen(source.value);
+        int clen = __wsk__str_cpn(source.value, len);
+        int p = pos.value;
+        if (p < -1) p = -1;
+        if (p > clen - 1) p = clen - 1;
+        int cut = __wsk__str_cpb(source.value, len, p + 1);
+        char* h = (char*)malloc((size_t)cut + 1);
+        memcpy(h, source.value, (size_t)cut); h[cut] = '\0';
+        char* t = (char*)malloc((size_t)(len - cut) + 1);
+        memcpy(t, source.value + cut, (size_t)(len - cut)); t[len - cut] = '\0';
+        wsk_array* out = wsk_array_new(sizeof(wsk_string), 1);
+        wsk_string hs = wsk_string_new(h);
+        wsk_string ts = wsk_string_new(t);
+        wsk_array_push_string(out, hs);
+        wsk_array_push_string(out, ts);
+        free(hs.value); free(ts.value); free(h); free(t);
+        return wsk_arr_new(out);
+    ~~~
+	return null
+}
+
+string reverse(string source) {
+    includeC ~~~
+        if (source.__is_null || !source.value) return WSK_NULL_string;
+        int len = (int)strlen(source.value);
+        char* b = (char*)malloc((size_t)len + 1);
+        int i = 0, w = len;
+        while (i < len) {
+            unsigned int cp; int adv = __wsk__str_dec(source.value, len, i, &cp);
+            w -= adv;
+            memcpy(b + w, source.value + i, (size_t)adv);
+            i += adv;
+        }
+        b[len] = '\0';
+        return wsk_string_new_take(b);
+    ~~~
+	return null
+}
+
+string concat(string sourceA, string sourceB) {
+	return sourceA + sourceB
+}
+
+string concatChars(arr[char] source) {
+    includeC ~~~
+        if (source.__is_null || !source.value || source.value->elem_type != 7)
+            return WSK_NULL_string;
+        wsk_array* a = source.value;
+        char* b = (char*)malloc((size_t)a->length + 1);
+        if (a->length > 0) memcpy(b, a->data, (size_t)a->length);
+        b[a->length] = '\0';
+        return wsk_string_new_take(b);
+    ~~~
+	return null
+}
+
+string join(...elems) {
+    includeC ~~~
+        WskStrBuf b; __wsk__sb_init(&b);
+        if (!elems.__is_null && elems.value) {
+            for (int i = 0; i < elems.value->length; i++) {
+                wsk_any v = *(wsk_any*)wsk_array_get(elems.value, i);
+                wsk_string s = any_to_string(v);
+                __wsk__sb_add(&b, s.__is_null ? "null" : s.value,
+                              s.__is_null ? 4 : strlen(s.value));
+                free(s.value);
+            }
+        }
+        return wsk_string_new_take(b.p);
+    ~~~
+	return null
+}
+
+string sprintf(string source, ...vars) {
+    includeC ~~~
+        if (source.__is_null || !source.value) return WSK_NULL_string;
+        WskStrBuf b; __wsk__sb_init(&b);
+        int len = (int)strlen(source.value);
+        int i = 0, vi = 0;
+        while (i < len) {
+            if (source.value[i] == '%' && i + 1 < len) {
+                char c = source.value[i + 1];
+                if (c == '%') { __wsk__sb_add(&b, "%", 1); i += 2; continue; }
+                if (c == 'k') {
+                    if (!vars.__is_null && vars.value && vi < vars.value->length) {
+                        wsk_any v = *(wsk_any*)wsk_array_get(vars.value, vi);
+                        wsk_string s = any_to_string(v);
+                        __wsk__sb_add(&b, s.__is_null ? "null" : s.value,
+                                      s.__is_null ? 4 : strlen(s.value));
+                        free(s.value);
+                        vi++;
+                    } else {
+                        __wsk__sb_add(&b, "%k", 2);
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+            __wsk__sb_add(&b, source.value + i, 1);
+            i++;
+        }
+        return wsk_string_new_take(b.p);
+    ~~~
+	return null
+}
+
+bool startsWith(string source, string pattern) {
+    includeC ~~~
+        if (source.__is_null || pattern.__is_null || !source.value || !pattern.value)
+            return wsk_bool_new(0);
+        return wsk_bool_new(strncmp(source.value, pattern.value, strlen(pattern.value)) == 0);
+    ~~~
+	return false
+}
+
+bool endsWith(string source, string pattern) {
+    includeC ~~~
+        if (source.__is_null || pattern.__is_null || !source.value || !pattern.value)
+            return wsk_bool_new(0);
+        size_t sl = strlen(source.value), pl = strlen(pattern.value);
+        if (pl > sl) return wsk_bool_new(0);
+        return wsk_bool_new(memcmp(source.value + sl - pl, pattern.value, pl) == 0);
+    ~~~
+	return false
+}
+
+string toLowerCase(string source) {
+    includeC ~~~
+        return __wsk__str_mapcase(source, 0);
+    ~~~
+	return null
+}
+
+string toUpperCase(string source) {
+    includeC ~~~
+        return __wsk__str_mapcase(source, 1);
+    ~~~
+	return null
+}
+
+string toCapitalCase(string source) {
+    includeC ~~~
+        return __wsk__str_mapcase(source, 2);
+    ~~~
+	return null
+}
+
+string normalize(string source) {
+    includeC ~~~
+        return __wsk__str_mapcase(source, 3);
+    ~~~
+	return null
+}

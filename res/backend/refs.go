@@ -170,12 +170,71 @@ func (p *Pipeline) derefToTemp(ptrVar, typ string, irFn *IRFunction) string {
 	return tmp
 }
 
-// argForParam — аргумент вызова: &-параметр получает адрес, обычный — значение.
+// isRefArgExpr — аргумент уже ссылка: '&x', &-локал/&-параметр, this,
+// вызов функции с '&'-возвратом.
+func (p *Pipeline) isRefArgExpr(expr front.Node, irFn *IRFunction) bool {
+	switch e := expr.(type) {
+	case *front.UnaryExpr:
+		return e.Op == "&"
+	case *front.Ident:
+		if e.Name == "this" && irFn.ReceiverParam != "" {
+			return true
+		}
+		return irFn.RefVars[p.resolveLocal(e.Name)]
+	case *front.CallExpr:
+		if fn := p.callRefFunc(e, irFn); fn != nil {
+			return fn.ReturnsRef
+		}
+	}
+	return false
+}
+
+// argForParam — аргумент вызова.
+// &-параметр + ссылочный аргумент  → адрес цели (без копии);
+// &-параметр + значение            → адрес КОПИИ (оригинал не меняется);
+// обычный параметр                 → значение.
 func (p *Pipeline) argForParam(argExpr front.Node, param *front.Param, irFn *IRFunction) string {
-	if param.IsRef {
+	if param.IsRef && p.isRefArgExpr(argExpr, irFn) {
 		return p.refPointer(argExpr, irFn)
 	}
-	return p.prepareArg(argExpr, param.Type, irFn).Var
+	var val IRValue
+	if argExpr == nil {
+		val = IRValue{Type: param.Type, Var: p.zeroOf(param.Type, irFn)}
+	} else {
+		val = p.prepareArg(argExpr, param.Type, irFn)
+	}
+	if !param.IsRef {
+		return val.Var
+	}
+	// Копия для &-параметра: callee получает адрес временного значения.
+	// Heap-типы копируем глубоко (OpCopy) — безопасно даже для видов
+	// на массив/словарь; скаляры — обычным присваиванием.
+	tmp := p.newTemp()
+	irFn.Locals = append(irFn.Locals, IRLocal{Type: param.Type, Name: tmp})
+	irFn.VarTypes[tmp] = param.Type
+	if utils.IsArrayType(param.Type) {
+		if irFn.ArrayElemTypes == nil {
+			irFn.ArrayElemTypes = make(map[string]string)
+		}
+		elem := utils.ParseArrayElemType(param.Type)
+		if elem == "" {
+			elem = "any"
+		}
+		irFn.ArrayElemTypes[tmp] = elem
+	}
+	if param.Type == "Object" && argExpr != nil {
+		irFn.ObjectOrigins[tmp] = p.exprOrigin(argExpr, irFn)
+	}
+	if val.Var != "" {
+		op := OpAssign
+		if isSkHeapType(param.Type) {
+			op = OpCopy
+		}
+		irFn.Instructions = append(irFn.Instructions, IRInstruction{
+			Op: op, Result: tmp, Arg1: val.Var, ReturnType: param.Type,
+		})
+	}
+	return "&" + tmp
 }
 
 // newCallResult — локал под результат вызова (для ref-функции — указатель).

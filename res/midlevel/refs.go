@@ -35,7 +35,7 @@ type RefTarget struct {
 	Root   string // имя корневой переменной/объекта ("" — результат ref-функции)
 	Field  string // поле объекта, если ссылка на поле
 	Object string // имя объекта для статического резолва поля/метода
-	Global bool   // цель живёт до конца программы (глобал, прототип, this)
+	Global bool   // цель переживает текущий вызов: глобал, прототип, this или &-параметр
 }
 
 // isGlobalName — имя объявлено на верхнем уровне и не перекрыто локальным.
@@ -204,7 +204,7 @@ func (sa *SemanticAnalyzer) refTargetOf(expr front.Node, report bool) (*RefTarge
 			}
 			return nil, false
 		}
-		return &RefTarget{Type: fn.ReturnType, Object: fn.RefOrigin, Global: true}, true
+		return &RefTarget{Type: fn.ReturnType, Object: fn.RefOrigin, Global: sa.refCallOutlives(e, fn)}, true
 	}
 
 	if report {
@@ -401,12 +401,14 @@ func (sa *SemanticAnalyzer) analyzeRefReturn(ret *front.ReturnStmt) front.Node {
 	sa.analyzeRefOperand(ret.Expr)
 
 	if !target.Global {
-		name := target.Root
-		if name == "" {
-			name = "value"
+		if target.Root == "" {
+			sa.addError("1589",
+				"Cannot return a reference to a temporary copy — it dies when this call ends",
+				ret.GetLine(), ret.GetColumn(), sa.CurrentFile)
+			return ret
 		}
 		sa.addError("1589",
-			fmt.Sprintf("Cannot return a reference to local '%s' — only global variables, objects and 'this' outlive the call", name),
+			fmt.Sprintf("Cannot return a reference to local '%s' — only global variables, objects and 'this' outlive the call", target.Root),
 			ret.GetLine(), ret.GetColumn(), sa.CurrentFile)
 		return ret
 	}
@@ -647,4 +649,104 @@ func collectRefReturns(node front.Node, out *[]*front.ReturnStmt) {
 	case *front.IknowIdoBlock:
 		collectRefReturns(n.Body, out)
 	}
+}
+
+// isRefPassArg — аргумент уже является ссылкой (передача без копии):
+// '&x', &-переменная, вызов с '&'-возвратом или this внутри метода.
+func (sa *SemanticAnalyzer) isRefPassArg(arg front.Node) bool {
+	if sa.isRefExpr(arg) {
+		return true
+	}
+	if id, ok := arg.(*front.Ident); ok && id.Name == "this" && sa.CurrentObject != nil {
+		return true
+	}
+	return false
+}
+
+// refCallOutlives — переживает ли текущую функцию ссылка, возвращаемая fn.
+// Глобал/прототип/поле this — да. Ссылка на &-параметр — жизнь аргумента:
+// копия умирает вместе с текущей функцией, &global — нет.
+func (sa *SemanticAnalyzer) refCallOutlives(call *front.CallExpr, fn *front.Function) bool {
+	if fn == nil || fn.Body == nil {
+		return true
+	}
+	if sa.refCallCheck == nil {
+		sa.refCallCheck = make(map[*front.Function]bool)
+	}
+	if sa.refCallCheck[fn] {
+		return true // рекурсия: цель проверяется на верхнем уровне
+	}
+	sa.refCallCheck[fn] = true
+	defer delete(sa.refCallCheck, fn)
+
+	var rets []*front.ReturnStmt
+	collectRefReturns(fn.Body, &rets)
+	for _, ret := range rets {
+		expr := ret.Expr
+		for {
+			u, ok := expr.(*front.UnaryExpr)
+			if !ok || u.Op != "&" {
+				break
+			}
+			expr = u.Expr
+		}
+		switch e := expr.(type) {
+		case *front.Ident:
+			if e.Name == "this" {
+				if !sa.refReceiverOutlives(call) {
+					return false
+				}
+				continue
+			}
+			idx := -1
+			for i, p := range fn.Params {
+				if p.Name == e.Name {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 || !fn.Params[idx].IsRef {
+				continue // глобал/прототип — переживает вызов
+			}
+			var arg front.Node
+			if idx < len(call.Args) {
+				arg = call.Args[idx]
+			}
+			if arg == nil || isUnderscorePlaceholder(arg) || !sa.isRefPassArg(arg) {
+				return false // копия (или default) — умрёт с текущей функцией
+			}
+			sa.refReadOK++
+			t, ok := sa.refTargetOf(arg, false)
+			sa.refReadOK--
+			if !ok || !t.Global {
+				return false
+			}
+		case *front.FieldAccess:
+			if e.Object == "this" && !sa.refReceiverOutlives(call) {
+				return false
+			}
+		case *front.CallExpr:
+			if g := sa.refCallTarget(e); g != nil && g.ReturnsRef {
+				if !sa.refCallOutlives(e, g) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// refReceiverOutlives — приёмник вызова метода живёт дольше текущей функции?
+func (sa *SemanticAnalyzer) refReceiverOutlives(call *front.CallExpr) bool {
+	recv := call.Receiver
+	if recv == "" || recv == "this" || recv == "self" {
+		return true // текущий this переживает вызов метода
+	}
+	if sa.objectByName(recv) != nil {
+		return true // прототип — глобал
+	}
+	sa.refReadOK++
+	t, ok := sa.refTargetOf(&front.Ident{Position: call.Position, Name: recv}, false)
+	sa.refReadOK--
+	return ok && t.Global
 }

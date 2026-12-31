@@ -106,33 +106,36 @@ func (gc *GCAnalyzer) analyzeFunction(fn *IRFunction) {
 // владельца до своего последнего использования.
 // ============================================================================
 
-// collectBorrows — borrower -> владелец (прямая связь).
-func (gc *GCAnalyzer) collectBorrows(fn *IRFunction) map[string]string {
-	borrows := make(map[string]string)
-
+// collectBorrows — borrower -> владельцы (прямые связи).
+func (gc *GCAnalyzer) collectBorrows(fn *IRFunction) map[string][]string {
+	borrows := make(map[string][]string)
 	for _, ins := range fn.Instructions {
 		if ins.Result == "" || ins.Arg1 == "" || ins.Result == ins.Arg1 {
 			continue
 		}
 		switch ins.Op {
 		case OpDictGet:
-			borrows[ins.Result] = ins.Arg1
+			borrows[ins.Result] = []string{ins.Arg1}
 		case OpRef:
-			// &x — заимствование: результат указывает на x и не владеет им,
-			// но продлевает жизнь x до своего последнего использования.
-			borrows[ins.Result] = ins.Arg1
+			borrows[ins.Result] = []string{ins.Arg1}
 		case OpArrayGet:
-			// string_utf8 — sk_string_char_at выделяет новую строку, это владение.
 			if ins.Metadata == "string_utf8" {
 				continue
 			}
 			if gc.isHeapType(ins.ReturnType) {
-				borrows[ins.Result] = ins.Arg1
+				borrows[ins.Result] = []string{ins.Arg1}
+			}
+		case OpCall:
+			// Результат ref-функции указывает в её &-аргументы (в т.ч.
+			// в копию, созданную вызывающим для значение-аргумента).
+			if !fn.RefVars[ins.Result] {
+				continue
+			}
+			if targets := gc.callRefArgTargets(ins); len(targets) > 0 {
+				borrows[ins.Result] = targets
 			}
 		}
 	}
-
-	// any x = d.key — x тоже вид на d. OpCopy сюда не попадает: это deep copy.
 	for changed := true; changed; {
 		changed = false
 		for _, ins := range fn.Instructions {
@@ -145,8 +148,8 @@ func (gc *GCAnalyzer) collectBorrows(fn *IRFunction) map[string]string {
 			if _, exists := borrows[ins.Result]; exists {
 				continue
 			}
-			if owner, ok := borrows[ins.Arg1]; ok {
-				borrows[ins.Result] = owner
+			if owners, ok := borrows[ins.Arg1]; ok {
+				borrows[ins.Result] = append([]string{}, owners...)
 				changed = true
 			}
 		}
@@ -154,50 +157,77 @@ func (gc *GCAnalyzer) collectBorrows(fn *IRFunction) map[string]string {
 	return borrows
 }
 
-// borrowRoot — корневой владелец по цепочке заимствований.
-func (gc *GCAnalyzer) borrowRoot(borrows map[string]string, v string) string {
-	seen := make(map[string]bool)
-	for {
-		owner, ok := borrows[v]
-		if !ok || owner == v || seen[owner] {
-			return v
-		}
-		seen[v] = true
-		v = owner
+// callRefArgTargets — &-аргументы вызова: результат ref-функции может
+// указывать в любой из них. Лишние цели лишь отодвигают free — это безопасно.
+func (gc *GCAnalyzer) callRefArgTargets(ins IRInstruction) []string {
+	if ins.Arg2 == "" {
+		return nil
 	}
+	var out []string
+	for _, a := range strings.Split(ins.Arg2, ",") {
+		a = strings.TrimSpace(a)
+		if strings.HasPrefix(a, "&") && len(a) > 1 {
+			out = append(out, a[1:])
+		}
+	}
+	return out
 }
 
-// borrowerLiveAfter — читается ли после инструкции after хоть один вид на owner.
-func (gc *GCAnalyzer) borrowerLiveAfter(fn *IRFunction, after int, owner string, borrows map[string]string) bool {
-	for borrower := range borrows {
-		if gc.borrowRoot(borrows, borrower) != owner {
-			continue
+// borrowRoots — конечные владельцы по всем цепочкам заимствований.
+func (gc *GCAnalyzer) borrowRoots(borrows map[string][]string, v string) []string {
+	seen := make(map[string]bool)
+	var roots []string
+	var walk func(string)
+	walk = func(x string) {
+		if seen[x] {
+			return
 		}
-		if gc.hasLaterRead(fn, after, borrower) {
-			return true
+		seen[x] = true
+		next := borrows[x]
+		if len(next) == 0 {
+			roots = append(roots, x)
+			return
+		}
+		for _, n := range next {
+			if n == x {
+				roots = append(roots, x)
+				continue
+			}
+			walk(n)
+		}
+	}
+	walk(v)
+	return roots
+}
+
+func (gc *GCAnalyzer) borrowerLiveAfter(fn *IRFunction, after int, owner string, borrows map[string][]string) bool {
+	for borrower := range borrows {
+		for _, root := range gc.borrowRoots(borrows, borrower) {
+			if root != owner {
+				continue
+			}
+			if gc.hasLaterRead(fn, after, borrower) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// extendBorrowedLifetimes — сдвигает LastInst владельца до последнего
-// использования любого его вида и пересчитывает флаги loop/branch.
 func (gc *GCAnalyzer) extendBorrowedLifetimes(
 	fn *IRFunction,
 	cfg *CFG,
 	lifetimes map[string]*Lifetime,
-	borrows map[string]string,
+	borrows map[string][]string,
 ) {
 	if len(borrows) == 0 {
 		return
 	}
-
 	lastUse := make(map[string]int, len(borrows))
 	for name := range borrows {
 		lastUse[name] = -1
 	}
 	returned := make(map[string]bool)
-
 	for i := range fn.Instructions {
 		ins := &fn.Instructions[i]
 		for name := range lastUse {
@@ -209,26 +239,24 @@ func (gc *GCAnalyzer) extendBorrowedLifetimes(
 			returned[ins.Arg1] = true
 		}
 	}
-
 	for borrower, last := range lastUse {
-		owner := gc.borrowRoot(borrows, borrower)
-		if owner == borrower {
-			continue
-		}
-		lt, ok := lifetimes[owner]
-		if !ok {
-			continue
-		}
-		if last > lt.LastInst {
-			lt.LastInst = last
-			lt.LastBlock = gc.findBlockForInst(cfg, last)
-		}
-		// Возврат заимствованного вида наружу: владельца освободить нельзя.
-		if returned[borrower] {
-			lt.Returned = true
+		for _, owner := range gc.borrowRoots(borrows, borrower) {
+			if owner == borrower {
+				continue
+			}
+			lt, ok := lifetimes[owner]
+			if !ok {
+				continue
+			}
+			if last > lt.LastInst {
+				lt.LastInst = last
+				lt.LastBlock = gc.findBlockForInst(cfg, last)
+			}
+			if returned[borrower] {
+				lt.Returned = true
+			}
 		}
 	}
-
 	for _, lt := range lifetimes {
 		if lt.LastBlock < 0 || lt.LastBlock >= len(cfg.Blocks) {
 			continue
@@ -850,7 +878,7 @@ func (gc *GCAnalyzer) detectCycles(fn *IRFunction, vars []string) []*Cycle {
 // 6. Вставка free
 // ============================================================================
 
-func (gc *GCAnalyzer) insertFrees(fn *IRFunction, cfg *CFG, lifetimes map[string]*Lifetime, cycles []*Cycle, vars []string, owners, allocated map[string]bool, borrows map[string]string) {
+func (gc *GCAnalyzer) insertFrees(fn *IRFunction, cfg *CFG, lifetimes map[string]*Lifetime, cycles []*Cycle, vars []string, owners, allocated map[string]bool, borrows map[string][]string) {
 	cyclicVars := make(map[string]bool)
 	for _, c := range cycles {
 		for _, v := range c.Vars {
@@ -902,8 +930,8 @@ func (gc *GCAnalyzer) insertFrees(fn *IRFunction, cfg *CFG, lifetimes map[string
 			continue
 		}
 		// Запись сквозь ссылку освобождает старое значение ЦЕЛИ.
-		if root := gc.borrowRoot(borrows, v); root != v {
-			v = root
+		if roots := gc.borrowRoots(borrows, v); len(roots) == 1 && roots[0] != v {
+			v = roots[0]
 		}
 		if !owners[v] {
 			continue
